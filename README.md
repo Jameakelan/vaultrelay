@@ -375,22 +375,53 @@ In Obsidian, choose **Open folder as vault** and select the generated `obsidian/
 
 ```mermaid
 flowchart LR
-    MVP[MVP] --> DEV[DEV]
-    DEV --> TEST[TEST]
+    MVP[Requirements] --> DESIGN[System Design]
+    DESIGN --> DEV[DEV / Implement]
+    DEV --> TEST[TEST / Verify]
     TEST --> RELEASE[RELEASE]
     TEST -->|defect| DEV
     RELEASE -->|failed verification| DEV
     RELEASE -->|verified baseline| NEXT[Next MVP]
-    NEXT --> DEV2[DEV]
+    NEXT --> DESIGN2[System Design]
+    DESIGN2 --> DEV2[DEV]
     DEV2 --> TEST2[TEST]
     TEST2 --> RELEASE2[RELEASE]
 ```
 
-1. **MVP:** Product owner defines scope, requirements and acceptance criteria. Each requirement gets a stable ID, e.g. REQ-001.
-2. **DEV:** Relevant agents design the contract, implement independently and exchange handoffs. Record actual commit and test evidence.
+1. **MVP — Requirements → System Design:** Product owner defines scope, requirements and acceptance criteria. Each requirement gets a stable ID, e.g. REQ-001. Review system design after requirement/baseline approval and before DEV.
+2. **DEV:** Relevant agents refine contracts within the approved design, implement independently and exchange handoffs. Record actual commit and test evidence.
 3. **TEST:** QA derives the test oracle from approved requirements/contract; stores test cases, defects, regression and UAT evidence.
 4. **RELEASE:** Release owner records approval, deployment, smoke test and exact tested/released baseline (commit/tag for each repo).
 5. **NEXT MVP:** New version starts with a link to the prior baseline. Historical files remain; manually update released knowledge only when verified.
+
+### Requirements-driven system design (v0.5.0)
+
+Every new cycle includes these versioned Markdown documents in `01-MVP/`:
+
+| Document | Purpose |
+|---|---|
+| `MVP.md` / `Requirement-Template.md` | Scope, stable REQ/AC IDs and acceptance criteria |
+| `System-Design.md` | Design IDs, component/sequence/activity PlantUML diagrams, interfaces, data and non-functional design |
+| `Traceability-Matrix.md` | REQ → AC → DES → component/contract → implementation commit/PR → TC → result/evidence |
+
+The design contains editable fenced `plantuml` blocks. For example, a draft sequence diagram:
+
+````markdown
+```plantuml
+@startuml
+actor User
+participant "System" as System
+User -> System : Request (REQ-XXX)
+System --> User : Expected result (AC-XXX)
+@enduml
+```
+````
+
+Templates are illustrative, not actual architecture or verified requirements. Replace all placeholders, include failure scenarios, review the selected roles, and reference the approved revision in DEV and TEST. PlantUML is plain text in Markdown; Obsidian and GitHub may display the source rather than the diagram unless a compatible renderer is configured. VaultRelay does not install a plugin, run a renderer, or send designs to an external PlantUML server. Prefer a local renderer for confidential designs; see [PlantUML syntax](https://plantuml.com/).
+
+The `system-design-approved` gate is mandatory for new cycles (all component combinations). Record it only after all other MVP gates (including imported baseline and MCP capabilities, where applicable) are recorded. Re-recording any prerequisite invalidates a prior design approval. Both design/traceability documents must exist; gate evidence remains human-attested, not automatic semantic or UML validation. Agents can read these Markdown documents with existing workspace MCP document tools.
+
+Existing active and released cycles keep their original gate records and are not automatically rewritten. The next MVP gets the design templates and gate; attaching a component in a fresh MVP also adds missing design templates and the gate without replacing authored notes. Review diagrams after an attach so they reflect all selected roles.
 
 ### Gate commands
 
@@ -399,6 +430,7 @@ cd demo
 vaultrelay status
 vaultrelay record scope-approved --by "Product owner" --evidence "01-Lifecycle/v0.1.0/01-MVP/Approval.md"
 vaultrelay record acceptance-criteria-approved --by "Product owner" --evidence "Approved requirements review"
+vaultrelay record system-design-approved --by "Design reviewer" --evidence "Reviewed System-Design.md and Traceability-Matrix.md at commit <SHA>"
 vaultrelay advance
 vaultrelay status
 ```
@@ -411,7 +443,13 @@ From TEST or RELEASE, return to development without discarding historical eviden
 vaultrelay return-dev --by "QA lead" --reason "BUG-001: conflicting reservations"
 ```
 
-This resets DEV, TEST and RELEASE gates for fresh evidence. After release gates are recorded, `vaultrelay advance` marks the cycle released. Start the next version:
+This resets DEV, TEST and RELEASE gates for fresh evidence. If requirements or system design change during an unreleased DEV, TEST or RELEASE stage, reopen MVP instead:
+
+```sh
+vaultrelay return-mvp --by "Product owner" --reason "REQ-001 changed after design review"
+```
+
+This resets all gate evidence, keeps prior evidence in history, and preserves all authored documents and source code. Re-review requirements and design before implementing again. Released cycles cannot be reopened. After release gates are recorded, `vaultrelay advance` marks the cycle released. Start the next version:
 
 ```sh
 vaultrelay next --version 0.2.0

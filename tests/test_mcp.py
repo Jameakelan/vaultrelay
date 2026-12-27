@@ -95,6 +95,10 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ctx.structuredContent["stage"], "mvp")
                 path_list = await client.call_tool("list_documents", {})
                 self.assertIn("01-Lifecycle/v0.1.0/01-MVP/MVP.md", path_list.structuredContent["paths"])
+                design_path = "01-Lifecycle/v0.1.0/01-MVP/System-Design.md"
+                self.assertIn(design_path, path_list.structuredContent["paths"])
+                design = await client.call_tool("read_document", {"path": design_path})
+                self.assertIn("```plantuml", design.structuredContent["content"])
                 api = await client.call_tool("get_api_contract", {})
                 self.assertIn("openapi", api.structuredContent["content"])
                 found = await client.call_tool("search_documents", {"query": "API contract"})

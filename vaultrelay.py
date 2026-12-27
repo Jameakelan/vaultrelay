@@ -20,7 +20,8 @@ from urllib.parse import quote
 if __name__ == "__main__":
     sys.modules.setdefault("vaultrelay", sys.modules[__name__])
 
-VERSION = "0.4.3"
+VERSION = "0.5.0"
+DESIGN_GATE = "system-design-approved"
 STAGES = ("mvp", "dev", "test", "release")
 STAGE_DIR = {s: f"0{i + 1}-{s.upper()}" for i, s in enumerate(STAGES)}
 MODES = {
@@ -189,7 +190,13 @@ def gates(config):
         result["dev"].append("mcp-contract-validation")
         result["test"].extend(["mcp-protocol-tests", "mcp-security-tests"])
         result["release"].append("mcp-client-verification")
+    result["mvp"].append(DESIGN_GATE)
     return result
+
+
+def add_import_gate(required):
+    """Imported baseline review precedes design approval."""
+    required["mvp"].insert(required["mvp"].index(DESIGN_GATE), "imported-baseline-reviewed")
 
 
 def vault(root):
@@ -278,7 +285,7 @@ def link(version, stage, filename, label=None):
 def initial_state(config, v, previous=None):
     required = gates(config)
     if previous is None and any(s.get("kind") != "new" for s in config.get("component_sources", {}).values()):
-        required["mvp"].append("imported-baseline-reviewed")
+        add_import_gate(required)
     return {"version": v, "previous_version": previous, "stage": "mvp", "status": "in_progress",
             "created_at": now(), "gates": {s: {g: None for g in names} for s, names in required.items()},
             "history": [{"event": "cycle-created", "at": now()}]}
@@ -299,6 +306,10 @@ def render(root, cfg, st):
     if "imported-baseline-reviewed" in st["gates"]["mvp"]:
         body += f"Imported baseline: {link(v, 'mvp', 'Imported-Baseline')} (observation, not a release)\n\n"
     body += "## Cycle documents\n\n" + "\n".join(f"- {link(v, s, docs[s])}" for s in STAGES) + "\n\n"
+    if DESIGN_GATE in st["gates"]["mvp"]:
+        body += "## Requirements-driven design\n\n" + "\n".join(
+            f"- {link(v, 'mvp', doc)}" for doc in ("Requirement-Template", "System-Design", "Traceability-Matrix")
+        ) + "\n\nFinish requirement approvals, then system design review, before DEV.\n\n"
     if "mcp" in cfg["components"]:
         body += "## Product MCP documents\n\n" + "\n".join(
             f"- {link(v, stage, doc)}" for stage, doc in [
@@ -315,6 +326,79 @@ def save_state(root, cfg, st):
     write_json(cycle_state(root, st["version"]), st)
     write_json(meta(root) / "current.json", st)
     render(root, cfg, st)
+
+
+def system_design_body(cfg, version):
+    labels = {"backend": "Backend", "frontend": "Frontend", "mcp": "Product MCP Server"}
+    components = "\n".join(f'  component "{labels[r]}" as {r}' for r in cfg["components"])
+    return f'''## Design basis
+- Approved requirement IDs and acceptance criteria: TODO
+- Scope, boundaries, assumptions and constraints: TODO
+- Imported baseline / previous release (if applicable): TODO
+- Non-functional requirements: performance, security, reliability and accessibility as applicable.
+- Document decisions and alternatives using ADR notes.
+
+## DES-XXX — component architecture
+Draft inventory of selected components, not verified architecture. Add actual external systems,
+data stores, interfaces, trust boundaries and dependency arrows; remove unused elements.
+Review the component list against project.json after attaching a role.
+
+```plantuml
+@startuml
+title DES-XXX - Component architecture (draft)
+package "System boundary" {{
+{components}
+}}
+@enduml
+```
+
+## DES-XXX — sequence diagram
+Replace the illustrative participants, messages and error branch with the approved use case.
+Link the requirement, acceptance criterion, API operation or MCP capability IDs.
+
+```plantuml
+@startuml
+title DES-XXX - REQ-XXX interaction (draft)
+actor User
+participant "System" as System
+User -> System : Request (TODO)
+alt Accepted
+  System --> User : Approved expected result (TODO)
+else Rejected
+  System --> User : Expected error (TODO)
+end
+@enduml
+```
+
+## DES-XXX — activity diagram
+Illustrative workflow; replace decisions and actions with approved business rules.
+
+```plantuml
+@startuml
+title DES-XXX - REQ-XXX workflow (draft)
+start
+:Receive request;
+if (Approved preconditions met?) then (yes)
+  :Perform required action;
+else (no)
+  :Return defined error;
+endif
+stop
+@enduml
+```
+
+## Interfaces and data design
+- API / MCP contracts and version compatibility: TODO
+- Data model, ownership, validation and migration: TODO or justified N/A
+- Authorization, privacy, failures, retries and observability: TODO
+- Deployment assumptions and external dependencies: TODO
+
+## Review and traceability
+- Design IDs mapped to requirements and acceptance criteria: {link(version, 'mvp', 'Traceability-Matrix')}
+- Reviewer, date, design revision/commit and decision: TODO
+- Risks, open questions and resolved decisions: TODO
+- Approve only after requirements and relevant baseline are reviewed; do not treat placeholders as evidence.
+'''
 
 
 def build_cycle(root, cfg, v, previous=None):
@@ -343,7 +427,7 @@ TODO: define user problem and measurable success.
 ## Impact analysis
 - New / modified / unchanged behavior:
 - Affected components and tests:
-""" + previous_text, "product-owner")
+""" + f"\n## System design before implementation\n- {link(v, 'mvp', 'System-Design')}\n- {link(v, 'mvp', 'Traceability-Matrix')}\n" + previous_text, "product-owner")
     create("mvp", "Requirement-Template", "REQ-XXX — requirement", """## User story
 As a ... I want ... so that ...
 
@@ -354,23 +438,40 @@ TODO
 AC-XXX: Given ... When ... Then ...
 
 ## Trace references
+- System design ID / diagram: DES-XXX
 - API:
 - UI:
 - MCP capability (if applicable):
 - Test:
 """, "product-agent")
+    create("mvp", "System-Design", "System design — requirements-driven architecture", system_design_body(cfg, v), "design-reviewer")
+    create("mvp", "Traceability-Matrix", "Requirements traceability matrix", f"""Track approved requirements through design, implementation and verification. Use stable IDs; replace placeholders with actual references. Update the matrix throughout the cycle; do not mark a test passed without evidence.
+
+Design: {link(v, 'mvp', 'System-Design')}
+
+| Requirement | Acceptance criterion | Design / diagram | Component / contract | Implementation commit / PR | Test case | Result / evidence |
+|---|---|---|---|---|---|---|
+| REQ-XXX | AC-XXX | DES-XXX | TODO | Pending | TC-XXX | Not executed |
+
+## Coverage review
+- Requirements without design or test references: TODO
+- Changes and impacted design, code and test cases: TODO
+- Release baseline references: TODO
+""", "product-agent")
     create("mvp", "Approval", "MVP approval", "Record approver, approved scope/criteria link, date and decision. Use CLI to record gate evidence.", "product-owner")
     if "backend" in cfg["components"]:
-        create("dev", "Backend-Spec", "Backend technical specification", """## Requirements and architecture
+        create("dev", "Backend-Spec", "Backend technical specification", f"""## Requirements and architecture
 - Linked requirement IDs:
+- Approved design / DES IDs: {link(v, 'mvp', 'System-Design')}
 - Service changes:
 - Data model and migrations:
 - Validation, authorization and concurrency:
 - Unit tests:
 """, "backend-agent")
     if "frontend" in cfg["components"]:
-        create("dev", "Frontend-Spec", "Frontend technical specification", """## Requirements and UI
+        create("dev", "Frontend-Spec", "Frontend technical specification", f"""## Requirements and UI
 - Linked requirement IDs:
+- Approved design / DES IDs: {link(v, 'mvp', 'System-Design')}
 - Screens, components and states:
 - API operation IDs and error mapping:
 - Mock data:
@@ -394,14 +495,14 @@ If no API is needed, document why and record that evidence for the gate.
 See openapi.yaml. Replace the draft before recording contract validation.
 """, "backend-agent" if "backend" in cfg["components"] else "frontend-agent")
         write_text(p / STAGE_DIR["dev"] / "openapi.yaml", 'openapi: "3.1.0"\ninfo:\n  title: "Draft API contract"\n  version: "0.1.0"\npaths: {}\n')
-    create("dev", "Development-Report", "Development report", "## Implementation\n- Requirements completed:\n- Commits/PRs:\n- Tests and contract validation evidence:\n- Integration status:\n- Outstanding issues:\n", "development-agents")
-    create("test", "Test-Plan", "Test plan", "## Scope and environments\nTODO\n\n## Techniques and data\nTODO\n\n## Exit criteria\nTODO\n", "qa-agent")
-    create("test", "Test-Case-Template", "TC-XXX — test case", "## Trace\n- Requirement and acceptance criterion:\n- API/UI/MCP capability ID:\n\n## Preconditions and test data\nTODO\n\n## Steps\n1. TODO\n\n## Test oracle / expected result\nApproved requirement and contract, not implementation output alone.\n\n## Actual result and evidence\nNot executed.\n", "qa-agent")
+    create("dev", "Development-Report", "Development report", f"## Implementation\n- Approved design: {link(v, 'mvp', 'System-Design')}\n- Traceability: {link(v, 'mvp', 'Traceability-Matrix')}\n- Requirements / design IDs completed:\n- Commits/PRs:\n- Tests and contract validation evidence:\n- Integration status:\n- Outstanding issues:\n", "development-agents")
+    create("test", "Test-Plan", "Test plan", f"## Scope and environments\nTODO\n\n## Requirement coverage\n- Review approved requirements and design: {link(v, 'mvp', 'System-Design')}\n- Map test cases and evidence: {link(v, 'mvp', 'Traceability-Matrix')}\n\n## Techniques and data\nTODO\n\n## Exit criteria\nTODO\n", "qa-agent")
+    create("test", "Test-Case-Template", "TC-XXX — test case", f"## Trace\n- Requirement and acceptance criterion:\n- Design ID and relevant diagram: {link(v, 'mvp', 'System-Design')}\n- Traceability: {link(v, 'mvp', 'Traceability-Matrix')}\n- API/UI/MCP capability ID:\n\n## Preconditions and test data\nTODO\n\n## Steps\n1. TODO\n\n## Test oracle / expected result\nApproved requirement and contract, not implementation output alone.\n\n## Actual result and evidence\nNot executed.\n", "qa-agent")
     create("test", "Defect-Template", "BUG-XXX — defect", "## Trace\n- Requirement and test case:\n- Build/commit:\n\n## Reproduction steps\nTODO\n\n## Expected vs actual\nTODO\n\n## Severity, owner, evidence and retest\nTODO\n", "qa-agent")
     create("test", "Test-Summary", "Test summary", "## Execution\n- Build/commit tested:\n- Total / passed / failed / skipped:\n- Blocking defects:\n- Regression evidence:\n- UAT decision and approver:\n", "qa-agent")
     create("release", "Release-Notes", "Release notes", "## Added / changed / fixed\nTODO\n\n## Known limitations\nTODO\n\n## Feedback and next MVP candidates\nTODO\n", "release-agent")
     create("release", "Release-Plan", "Release plan", "## Deployment order and environment\nTODO\n\n## Approval and rollback\nTODO\n\n## Smoke tests and monitoring\nTODO\n", "release-agent")
-    create("release", "Baseline", "Release baseline", "Record actual tested and released commit SHA/tag for every component and the knowledge repository; API contract revision, migration (if applicable), environment, verification and release approval. Never invent evidence.", "release-agent")
+    create("release", "Baseline", "Release baseline", f"Record actual tested and released commit SHA/tag for every component and the knowledge repository; approved design revision, API contract revision, migration (if applicable), environment, verification and release approval. Link {link(v, 'mvp', 'Traceability-Matrix')} and record unresolved coverage gaps. Never invent evidence.", "release-agent")
     create("release", "Retrospective", "Retrospective", "## Feedback / metrics\nTODO\n\n## Lessons and technical debt\nTODO\n\n## Next MVP candidates\nTODO\n", "product-owner")
     if "mcp" in cfg["components"]:
         create("mvp", "MCP-Requirements", "MCP product requirements", """## Agent use cases
@@ -412,6 +513,7 @@ See openapi.yaml. Replace the draft before recording contract validation.
 - Data, permissions, privacy and failure expectations:
 """, "product-agent")
         create("dev", "MCP-Spec", "Product MCP technical specification", f"""## Technology and transport
+- Approved design / DES IDs: {link(v, 'mvp', 'System-Design')}
 - Selected stack: {cfg['mcp_stack']}
 - Selected transport: {cfg['mcp_transport']}
 - Server and client compatibility:
@@ -480,9 +582,10 @@ Project: {cfg['name']}
 
 ## Before every task
 1. Locate the shared vault: {"./obsidian" if role == "workspace" else "." if role == "knowledge" else "../obsidian"}.
-2. Read Current-Cycle.md and _workflow/project.json, then the active version's approved requirements, contract and relevant evidence.
+2. Read Current-Cycle.md and _workflow/project.json, then the active version's approved requirements, System-Design.md, Traceability-Matrix.md (when present), contract and relevant evidence.
 3. Read pending messages: `vaultrelay inbox --to {role if role in cfg['components'] else 'product'}`.
 4. Follow active lifecycle stage and do not invent API endpoints, approvals, tests or deployment results.
+5. For design-enabled cycles, review requirements before design and design before DEV. Trace REQ/AC -> DES -> commit/PR -> TC and evidence. Do not implement against draft diagrams or treat diagram rendering as approval.
 
 ## MCP (if enabled)
 Prefer VaultRelay MCP tools for reading lifecycle state, searching shared notes,
@@ -723,6 +826,18 @@ def cmd_record(root, cfg, args):
     if args.gate not in st["gates"][stage]:
         raise WorkflowError(f"Gate not valid for {stage}: {args.gate}. Run status.")
     evidence, by = clean(args.evidence), clean(args.by)
+    if stage == "mvp" and DESIGN_GATE in st["gates"][stage]:
+        items = st["gates"][stage]
+        if args.gate == DESIGN_GATE:
+            missing = [g for g, value in items.items() if g != DESIGN_GATE and not value]
+            if missing:
+                raise WorkflowError("Approve MVP requirements/baseline before system design: " + ", ".join(missing))
+            for filename in ("System-Design.md", "Traceability-Matrix.md"):
+                if not (cycle_path(root, st["version"]) / STAGE_DIR["mvp"] / filename).is_file():
+                    raise WorkflowError(f"Design review document missing: {filename}")
+        elif items[DESIGN_GATE] is not None:
+            st["history"].append({"event": "design-approval-invalidated", "changed_gate": args.gate, "previous_evidence": items[DESIGN_GATE], "at": now()})
+            items[DESIGN_GATE] = None
     st["gates"][stage][args.gate] = {"evidence": evidence, "by": by, "at": now()}
     st["history"].append({"event": "gate-recorded", "stage": stage, "gate": args.gate, "by": by, "evidence": evidence, "at": now()})
     save_state(root, cfg, st)
@@ -761,6 +876,19 @@ def cmd_return(root, cfg, args):
     st["stage"] = "dev"
     save_state(root, cfg, st)
     print("Returned to DEV; DEV, TEST and RELEASE gates reset. Prior evidence retained in history.")
+
+
+def cmd_return_mvp(root, cfg, args):
+    st = state(root)
+    require_active(st)
+    if st["stage"] == "mvp":
+        raise WorkflowError("Already in MVP.")
+    st["history"].append({"event": "returned-to-mvp", "from": st["stage"], "by": clean(args.by), "reason": clean(args.reason), "at": now(), "invalidated_evidence": {s: st["gates"][s].copy() for s in STAGES}})
+    for s in STAGES:
+        st["gates"][s] = {g: None for g in st["gates"][s]}
+    st["stage"] = "mvp"
+    save_state(root, cfg, st)
+    print("Returned to MVP; all gates reset for requirements/design review. Prior evidence retained in history.")
 
 
 def cmd_next(root, cfg, args):
@@ -903,6 +1031,9 @@ def parser():
     ret = sub.add_parser("return-dev", help="Return from TEST/RELEASE to DEV and invalidate evidence")
     ret.add_argument("--reason", required=True)
     ret.add_argument("--by", required=True)
+    ret_mvp = sub.add_parser("return-mvp", help="Reopen requirements/design review and reset all gate evidence")
+    ret_mvp.add_argument("--reason", required=True)
+    ret_mvp.add_argument("--by", required=True)
     nxt = sub.add_parser("next", help="Start next MVP after release")
     nxt.add_argument("--version", required=True)
     msg = sub.add_parser("message")
@@ -971,7 +1102,7 @@ def main(argv=None):
                     raise WorkflowError("MCP support requires the optional dependency. Install VaultRelay with the [mcp] extra.")
                 run_server(root, args.role, args.allow_handoff)
                 return 0
-            action = {"status": cmd_status, "record": cmd_record, "advance": cmd_advance, "return-dev": cmd_return, "next": cmd_next, "message": cmd_message, "inbox": cmd_inbox, "ack": cmd_ack}[args.command]
+            action = {"status": cmd_status, "record": cmd_record, "advance": cmd_advance, "return-dev": cmd_return, "return-mvp": cmd_return_mvp, "next": cmd_next, "message": cmd_message, "inbox": cmd_inbox, "ack": cmd_ack}[args.command]
             if args.command in ("status", "inbox"):
                 action(root, cfg, args)
             else:

@@ -452,7 +452,7 @@ def attach(root, cfg, args):
             vr.write_text(vr.vault(root) / "00-Knowledge/API-Index.md", "# Released API index\n\nLink verified contracts only.\n")
         new_gates = vr.gates(updated)
         if observation is not None or "imported-baseline-reviewed" in st["gates"]["mvp"]:
-            new_gates["mvp"].append("imported-baseline-reviewed")
+            vr.add_import_gate(new_gates)
         st["gates"] = {s: {g: st["gates"][s].get(g) for g in names} for s, names in new_gates.items()}
         st["history"].append({"event": "component-attached", "role": role, "at": vr.now()})
         vr.write_json(vr.meta(root) / "project.json", updated)
