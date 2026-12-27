@@ -38,6 +38,40 @@ python3 /path/to/vaultrelay/vaultrelay.py --workspace /path/to/workspace status
 
 Use `vaultrelay --help` for commands and `vaultrelay init --help` for configuration flags. No application framework, database, Obsidian plugin or AI agent is automatically installed. MCP is an optional Python dependency; install the extra to run the server.
 
+## Open Obsidian (v0.4.1)
+
+Install the Obsidian desktop app separately. From the workspace root or any
+nested component directory, run:
+
+```sh
+vaultrelay obsidian
+# Short alias:
+vaultrelay obs
+```
+
+The command opens the workspace's `obsidian/Current-Cycle.md` using its absolute
+path and the Obsidian URI handler. On first use, register the workspace vault:
+
+```sh
+vaultrelay obs --setup
+```
+
+In the vault manager, select **Open folder as vault** and choose the printed
+`obsidian/` directory. Then run `vaultrelay obs` again. Obsidian's URI API
+requires an existing registered vault for path-based note opening.
+
+From an external linked component, specify the workspace explicitly:
+
+```sh
+vaultrelay --workspace /path/to/workspace obs
+```
+
+For headless environments, `vaultrelay obs --uri` prints the encoded URI without
+launching anything. Launching uses macOS `open`, Windows `os.startfile`, or Linux
+`xdg-open` (a configured desktop URI handler is required). A successful launch
+request does not confirm that Obsidian has displayed the note. No Obsidian
+settings, source files or workflow state are modified by this command.
+
 ## Interactive setup
 
 The wizard asks:
