@@ -35,16 +35,16 @@ class ConfigTests(unittest.TestCase):
         self.generate()
         self.assertIn('"backend"', (self.root / "backend/.codex/config.toml").read_text())
         self.assertIn('"frontend"', (self.root / "frontend/.codex/config.toml").read_text())
-        data = json.loads((self.root / "mcp/local/backend.json").read_text())["mcpServers"]["vaultrelay"]
+        data = json.loads((self.root / ".vaultrelay/mcp/local/backend.json").read_text())["mcpServers"]["vaultrelay"]
         self.assertEqual(data["args"][2], str(self.root))
         self.assertTrue(Path(data["command"]).is_absolute())
         self.assertIn("--allow-handoff", data["args"])
-        self.assertTrue((self.root / "mcp/local/qa.json").exists())
+        self.assertTrue((self.root / ".vaultrelay/mcp/local/qa.json").exists())
         self.assertIn(".codex/config.toml", (self.root / "backend/.gitignore").read_text())
 
     def test_frontend_only_read_only(self):
         self.generate(mode="frontend", agent="Claude Code", mcp="read-only")
-        self.assertFalse((self.root / "mcp/local/backend.json").exists())
+        self.assertFalse((self.root / ".vaultrelay/mcp/local/backend.json").exists())
         self.assertFalse((self.root / "backend").exists())
         data = json.loads((self.root / "frontend/.mcp.json").read_text())["mcpServers"]["vaultrelay"]
         self.assertNotIn("--allow-handoff", data["args"])
@@ -58,7 +58,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_mcp_opt_out(self):
         self.generate(mcp="off")
-        self.assertFalse((self.root / "mcp").exists())
+        self.assertFalse((self.root / ".vaultrelay/mcp").exists())
         self.assertFalse((self.root / "backend/.codex/config.toml").exists())
         # Existing/off workspaces can still obtain an explicit connection snippet.
         output = io.StringIO()

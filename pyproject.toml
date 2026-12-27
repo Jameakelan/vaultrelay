@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vaultrelay"
-version = "0.2.0"
+version = "0.3.0"
 description = "Obsidian-based lifecycle workflow and cross-project agent handoffs"
 requires-python = ">=3.10"
 readme = "README.md"

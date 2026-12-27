@@ -144,12 +144,21 @@ def make_server(root: Path, role: str, allow_handoff: bool = False) -> FastMCP:
                 break
         return {"matches": matches}
 
-    @server.tool(annotations=READ)
-    def get_api_contract(version: str = "") -> dict[str, str]:
-        """Read the active or explicitly selected version's OpenAPI contract, which may still be a draft."""
-        chosen = selected_version(root, version)
-        path = f"01-Lifecycle/v{chosen}/02-DEV/openapi.yaml"
-        return {"version": chosen, "path": path, "content": read_document_text(root, path)}
+    if any(r in vr.config_for(root)["components"] for r in ("backend", "frontend")):
+        @server.tool(annotations=READ)
+        def get_api_contract(version: str = "") -> dict[str, str]:
+            """Read the active or explicitly selected version's OpenAPI contract, which may still be a draft."""
+            chosen = selected_version(root, version)
+            path = f"01-Lifecycle/v{chosen}/02-DEV/openapi.yaml"
+            return {"version": chosen, "path": path, "content": read_document_text(root, path)}
+
+    if "mcp" in vr.config_for(root)["components"]:
+        @server.tool(annotations=READ)
+        def get_mcp_contract(version: str = "") -> dict[str, str]:
+            """Read the product MCP capability manifest, which may still be a draft."""
+            chosen = selected_version(root, version)
+            path = f"01-Lifecycle/v{chosen}/02-DEV/mcp-capabilities.yaml"
+            return {"version": chosen, "path": path, "content": read_document_text(root, path)}
 
     @server.tool(annotations=READ)
     def get_inbox(include_acknowledged: bool = False, limit: int = 20) -> dict[str, Any]:

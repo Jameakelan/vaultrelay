@@ -2,7 +2,7 @@
 
 **Shared knowledge. Independent projects. One development lifecycle.**
 
-VaultRelay is a Python CLI (no runtime dependencies unless MCP is enabled) that generates an Obsidian-centred engineering workspace. Backend and frontend projects share requirements, API contracts, test evidence and cross-project handoffs without sharing a codebase.
+VaultRelay is a Python CLI (no runtime dependencies unless MCP is enabled) that generates an Obsidian-centred engineering workspace. Backend, frontend and product MCP Server projects share requirements, contracts, test evidence and cross-project handoffs without sharing a codebase.
 
 ## Quick start
 
@@ -42,12 +42,13 @@ Use `vaultrelay --help` for commands and `vaultrelay init --help` for configurat
 
 The wizard asks:
 
-- Project name and scope: backend only, frontend only, or both.
+- Project name and any nonempty combination of backend, frontend and product MCP Server.
 - Backend and/or frontend stack (including custom values).
 - Database (if backend is present).
 - Coding agent: Codex, Claude Code, Cursor, Copilot, Gemini CLI, multiple or custom.
 - Testing approach and CI/CD preference.
-- Optional MCP connection mode: off, read-only, or handoff (read + send/ack).
+- If the product MCP Server is selected: technology (Python FastMCP, low-level official Python SDK, TypeScript SDK or custom) and transport (stdio or streamable-http).
+- Optional **workspace MCP** connection mode: off, read-only, or handoff (read + send/ack). This is independent of the product MCP Server.
 - Initial product version and output directory.
 - Review and confirm before creating any files.
 
@@ -59,6 +60,44 @@ vaultrelay init --non-interactive --name Demo --mode both \
   --agent Codex --test "Manual + automated" --ci "GitHub Actions" \
   --version 0.1.0 --path demo
 ```
+
+### Component combinations (v0.3.0)
+
+| CLI mode | Backend | Frontend | Product MCP |
+|---|---|---|---|
+| `backend` | yes | — | — |
+| `frontend` | — | yes | — |
+| `mcp` | — | — | yes |
+| `both` (default, legacy) | yes | yes | — |
+| `backend-mcp` | yes | — | yes |
+| `frontend-mcp` | — | yes | yes |
+| `all` | yes | yes | yes |
+
+Create an independent product MCP Server project, without workspace MCP:
+
+```sh
+vaultrelay init --non-interactive --name AgentTools --mode mcp \
+  --mcp-stack "Python (FastMCP)" --mcp-transport stdio \
+  --workspace-mcp off --path agent-tools
+```
+
+Create all three components and enable the optional workspace MCP:
+
+```sh
+vaultrelay init --non-interactive --name Demo --mode all \
+  --backend FastAPI --frontend Flutter --database PostgreSQL \
+  --mcp-stack "TypeScript (MCP SDK)" --mcp-transport streamable-http \
+  --agent Codex --workspace-mcp handoff --path demo
+```
+
+The product MCP flags are accepted only if the MCP component is selected.
+Non-interactive defaults for that component are Python (FastMCP) and stdio.
+`--workspace-mcp` (legacy alias `--mcp`) is a separate choice, never the
+product stack or transport. The product transport is recorded in documentation
+and an MCP capability manifest; it does not start a server or change the
+workspace MCP's local stdio transport. Scaffolded product directories contain
+instructions, source/test placeholders and an environment template, not SDK
+installation or an implemented server.
 
 Start with a **new** directory. Existing directories are rejected to prevent overwrite. Framework choices are documentation metadata, not framework generators. Selecting Claude Code, Cursor, GitHub Copilot or Gemini CLI adds a lightweight instruction pointer to the shared AGENTS.md convention; the tools are not installed or launched.
 
@@ -89,9 +128,19 @@ demo/
 ├── backend/      # when selected
 │   ├── AGENTS.md
 │   └── README.md
-└── frontend/     # when selected
-    ├── AGENTS.md
-    └── README.md
+├── frontend/     # when selected
+│   ├── AGENTS.md
+│   └── README.md
+├── mcp/          # product MCP Server, when selected
+│   ├── AGENTS.md
+│   ├── README.md
+│   ├── mcp-project.json
+│   ├── src/
+│   ├── tests/
+│   └── .env.example
+└── .vaultrelay/mcp/  # optional workspace MCP, independent of product
+    ├── README.md
+    └── local/         # absolute-path snippets; Git-ignored
 ```
 
 In Obsidian, choose **Open folder as vault** and select the generated `obsidian/`. Open Dashboard.md. Markdown and YAML front matter work without community plugins. The vault is portable; the directories can be separate Git repos. Initialize separate repos yourself and make the same vault accessible to every coding agent. If an agent cannot access sibling folders, grant access explicitly using your coding tool's supported configuration; do not weaken sandbox boundaries.
@@ -144,6 +193,30 @@ vaultrelay next --version 0.2.0
 
 The machine-readable cycle JSON is authoritative; Current-Cycle.md is a generated view. Don't edit generated state by hand. Release records are protected by CLI conventions, not file-system immutability. Use Git tags/branch review for independently enforced snapshots.
 
+### Product MCP lifecycle
+
+Every cycle of a workspace with the product MCP component includes:
+
+| Stage | Generated product MCP documents | Additional gates |
+|---|---|---|
+| MVP | MCP-Requirements.md | mcp-capabilities-approved |
+| DEV | MCP-Spec.md, MCP-Contract.md, MCP-Tool-Template.md, mcp-capabilities.yaml | mcp-implementation, mcp-contract-validation |
+| TEST | MCP-Test-Plan.md | mcp-protocol-tests, mcp-security-tests |
+| RELEASE | MCP-Release.md | mcp-client-verification |
+
+The draft YAML capability manifest records tools, resources, prompts, protocol
+version and transport. It is a project-specific documentation template, not an
+official wire schema or executable server. Test plans cover real client
+initialization, capability discovery, input/output schema, errors, authorization,
+negative and transport tests. The release document captures the exact server
+version, verified client launch/endpoint, transport security and rollback.
+Use the existing gate commands to record real evidence. For MCP-only projects,
+no OpenAPI draft or HTTP contract gate is generated; mixed projects have both
+contracts. The next version regenerates the appropriate templates and gates.
+
+The product MCP role is included in handoffs and can connect to the workspace
+MCP with its own role's configuration, if enabled.
+
 ## Cross-project agent handoffs
 
 Backend agent writes:
@@ -164,9 +237,9 @@ vaultrelay ack MSG-0123456789ab --to frontend --note "Reviewed contract."
 
 A message contains the version, stage, sender, receiver, references and timestamp in JSON and an Obsidian-readable Markdown note. Acknowledgment is recorded separately. Available roles: product, selected component(s), qa, release. Agents are **not automatically invoked**: run agents separately and instruct them to check inboxes, or integrate an external orchestrator later. CLI name and role are not authentication or permission boundaries.
 
-## MCP: connect coding agents to the vault
+## Workspace MCP: connect coding agents to the vault
 
-VaultRelay v0.2.0 includes a real local Model Context Protocol (MCP) server,
+VaultRelay includes a real local Model Context Protocol (MCP) server,
 using the official Python MCP SDK and stdio transport. No separate Obsidian
 plugin is needed. The coding agent launches the process when it connects.
 This is a shared-vault tool server, **not** a remote agent orchestration service or a
@@ -197,7 +270,7 @@ For new projects the selected MCP-capable coding client receives a local
 configuration per component. For example, choosing Codex puts
 `backend/.codex/config.toml` and `frontend/.codex/config.toml` in a
 full-stack workspace. Their connections are scoped to backend and frontend
-roles respectively; the workspace root uses the product role. The `mcp/local/`
+roles respectively; the product MCP component has its own `mcp` role if selected. The workspace root uses the product role. The `.vaultrelay/mcp/local/`
 directory has connection snippets for product, QA, release and selected
 component roles. These absolute-path configs are excluded from Git.
 
@@ -208,7 +281,7 @@ component roles. These absolute-path configs are excluded from Git.
 | Cursor | `.cursor/mcp.json` |
 | Gemini CLI | `.gemini/settings.json` |
 | GitHub Copilot in VS Code | `.vscode/mcp.json` |
-| Other/multiple | Generic JSON, Codex TOML and VS Code snippets in `mcp/local/` |
+| Other/multiple | Generic JSON, Codex TOML and VS Code snippets in `.vaultrelay/mcp/local/` |
 
 Review and approve/trust the generated server in your client as needed. For
 Codex project-level configuration, open the trusted component project from
@@ -230,7 +303,7 @@ vaultrelay mcp-config --role frontend --format codex --allow-handoff
 
 Use `--format json` for standard mcpServers configuration or `--format vscode`
 for VS Code. Omit `--allow-handoff` for read-only connections. The explicit role
-must be enabled in the workspace. Existing v0.1.0 workspaces are supported.
+must be enabled in the workspace. Existing v0.1.0 and v0.2.0 workspaces remain supported. Their old `mcp/local/` snippets are not moved or overwritten automatically; existing client configs stay valid while their Python executable and script path exist. New workspaces generate snippets in `.vaultrelay/mcp/local/`. Use `mcp-config` to regenerate individual snippets when needed. The old `--mcp` flag remains an alias for `--workspace-mcp`, and the legacy `both` mode remains backend + frontend.
 The generated launch command uses the current Python executable and installed
 VaultRelay script with an absolute workspace path, so the server doesn't depend
 on the client's working directory or PATH.
@@ -250,7 +323,8 @@ vaultrelay --workspace /path/to/project mcp --role backend --allow-handoff
 | list_documents | Shared knowledge plus selected cycle document paths |
 | read_document | Read a vault-relative Markdown or YAML document |
 | search_documents | Literal text/path search across shared documents |
-| get_api_contract | Read the active or selected version's OpenAPI YAML |
+| get_api_contract | Read OpenAPI YAML (if backend or frontend is selected) |
+| get_mcp_contract | Read product MCP capability YAML (if product MCP is selected) |
 | get_inbox | Read messages addressed to the connection role |
 | send_handoff | Send a message as the connection role (handoff mode only) |
 | acknowledge_handoff | Acknowledge a message addressed to the role (handoff mode only) |
@@ -289,7 +363,7 @@ Client-specific configuration references: [Codex](https://developers.openai.com/
 
 ## Contract-first development
 
-- The active cycle's OpenAPI file is the draft contract; complete and validate it before integration.
+- The active cycle's OpenAPI file (HTTP-based components) and MCP capability manifest (product MCP component) are draft contracts; complete and validate applicable contracts before integration.
 - Markdown documents describe business logic, context and references, without conflicting schema duplication.
 - Use mock APIs for parallel frontend development.
 - Frontend-only projects document external API specifications; backend-only projects do not generate frontend files.
