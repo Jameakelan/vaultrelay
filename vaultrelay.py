@@ -1,0 +1,594 @@
+#!/usr/bin/env python3
+"""VaultRelay — local, lifecycle-driven project scaffolding and agent handoffs."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import uuid
+
+VERSION = "0.1.0"
+STAGES = ("mvp", "dev", "test", "release")
+STAGE_DIR = {s: f"0{i + 1}-{s.upper()}" for i, s in enumerate(STAGES)}
+MODES = {"backend": ["backend"], "frontend": ["frontend"], "both": ["backend", "frontend"]}
+CHOICES = {
+    "backend": ["FastAPI (Python)", "Django (Python)", "NestJS (TypeScript)", "Express (Node.js)", "Spring Boot (Java)", "Go", "Supabase", "Firebase", "Other"],
+    "frontend": ["Flutter (Dart)", "React (Vite)", "Next.js (React)", "Vue.js", "Angular", "React Native", "SvelteKit", "Other"],
+    "database": ["PostgreSQL", "Supabase Postgres", "MySQL", "SQLite", "MongoDB", "Firestore", "None / external", "Other"],
+    "agent": ["Codex", "Claude Code", "Cursor", "GitHub Copilot", "Gemini CLI", "Multiple / tool-agnostic", "Other"],
+    "test": ["Manual + automated", "Automated", "Manual", "Other"],
+    "ci": ["GitHub Actions", "GitLab CI", "Jenkins", "None", "Other"],
+}
+
+
+class WorkflowError(Exception):
+    pass
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+
+def validate_version(value):
+    if not re.fullmatch(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", value):
+        raise WorkflowError("Use a numeric version such as 0.1.0.")
+    return value
+
+
+def version_tuple(value):
+    return tuple(map(int, validate_version(value).split(".")))
+
+
+def clean(value):
+    value = value.strip()
+    if not value or any(ord(c) < 32 for c in value):
+        raise WorkflowError("Enter nonempty, single-line text.")
+    return value
+
+
+def write_text(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as f:
+        f.write(value)
+        temp = Path(f.name)
+    try:
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def write_json(path, value):
+    write_text(path, json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def note(title, fields, body=""):
+    # JSON strings are valid YAML scalar values, including quotes and Unicode.
+    head = "\n".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in fields.items())
+    return f"---\n{head}\n---\n\n# {title}\n\n{body.rstrip()}\n"
+
+
+def select(label, choices, default=0):
+    print(f"\n{label}")
+    for i, item in enumerate(choices, 1):
+        print(f"  {i}. {item}" + (" (default)" if i == default + 1 else ""))
+    while True:
+        ans = input(f"Select [{default + 1}]: ").strip()
+        if not ans:
+            return choices[default]
+        if ans.isdecimal() and 1 <= int(ans) <= len(choices):
+            return choices[int(ans) - 1]
+        print("Please select a listed number.")
+
+
+def ask(label, default=None):
+    while True:
+        val = input(label + (f" [{default}]" if default is not None else "") + ": ").strip()
+        if not val and default is not None:
+            val = default
+        try:
+            return clean(val)
+        except WorkflowError as exc:
+            print(exc)
+
+
+def stack_pick(key, label):
+    val = select(label, CHOICES[key])
+    return ask("Custom value") if val == "Other" else val
+
+
+def collect(args):
+    supplied = args.non_interactive
+    def option(key, label, default=None):
+        val = getattr(args, key)
+        return clean(val) if val is not None else (default if supplied else ask(label, default))
+    name = option("name", "Project name")
+    if not name:
+        raise WorkflowError("--name is required in non-interactive mode")
+    mode = args.mode or ("both" if supplied else select("Project components", ["both", "backend", "frontend"]))
+    roles = MODES[mode]
+    config = {"schema_version": 1, "generator_version": VERSION, "name": name, "mode": mode, "components": roles}
+    for key, label in [("backend", "Backend stack"), ("frontend", "Frontend stack"), ("database", "Database"), ("agent", "Coding agent"), ("test", "Testing approach"), ("ci", "CI/CD")]:
+        if key in ("backend", "frontend") and key not in roles:
+            if getattr(args, key):
+                raise WorkflowError(f"--{key} is incompatible with mode {mode}.")
+            continue
+        if key == "database" and "backend" not in roles:
+            if args.database:
+                raise WorkflowError("Database selection is not applicable to frontend-only mode.")
+            continue
+        val = getattr(args, key)
+        config[key] = clean(val) if val is not None else (("Not selected" if key in ("backend", "frontend", "database") else {"agent": "Multiple / tool-agnostic", "test": "Manual + automated", "ci": "None"}[key]) if supplied else stack_pick(key, label))
+    v = validate_version(args.version or ("0.1.0" if supplied else ask("Initial version", "0.1.0")))
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-").lower() or "project"
+    dest = Path(args.path or (slug if supplied else ask("Workspace directory", slug))).expanduser().resolve()
+    return config, v, dest
+
+
+def gates(config):
+    dev = [f"{r}-implementation" for r in config["components"]]
+    return {
+        "mvp": ["scope-approved", "acceptance-criteria-approved"],
+        "dev": dev + ["code-review", "contract-validation", "dev-tests"],
+        "test": ["test-report", "regression", "blocking-defects-resolved", "uat-approved"],
+        "release": ["release-approved", "deployment-verified", "smoke-test", "baseline-recorded"],
+    }
+
+
+def vault(root):
+    return root / "obsidian"
+
+
+def meta(root):
+    return vault(root) / "_workflow"
+
+
+def find_root(path):
+    p = Path(path).expanduser().resolve()
+    for candidate in [p, *p.parents]:
+        if (meta(candidate) / "project.json").is_file():
+            return candidate
+    raise WorkflowError("No VaultRelay workspace found. Use --workspace PATH or run inside a generated workspace.")
+
+
+def state(root):
+    return read_json(meta(root) / "current.json")
+
+
+def config_for(root):
+    return read_json(meta(root) / "project.json")
+
+
+def cycle_path(root, version):
+    return vault(root) / "01-Lifecycle" / f"v{validate_version(version)}"
+
+
+def cycle_state(root, v):
+    return cycle_path(root, v) / "cycle.json"
+
+
+def link(version, stage, filename, label=None):
+    path = f"01-Lifecycle/v{version}/{STAGE_DIR[stage]}/{filename}"
+    return f"[[{path}|{label or filename}]]"
+
+
+def initial_state(config, v, previous=None):
+    return {"version": v, "previous_version": previous, "stage": "mvp", "status": "in_progress",
+            "created_at": now(), "gates": {s: {g: None for g in names} for s, names in gates(config).items()},
+            "history": [{"event": "cycle-created", "at": now()}]}
+
+
+def render(root, cfg, st):
+    v = st["version"]
+    rows = []
+    for stage, items in st["gates"].items():
+        rows.append(f"## {stage.upper()}\n")
+        for g, data in items.items():
+            rows.append(f"- [{'x' if data else ' '}] {g}" + (f" — recorded by {data['by']}; evidence: {data['evidence']}" if data else ""))
+        rows.append("")
+    body = f"**Project:** {cfg['name']}\n\n**Stage:** {st['stage'].upper()} · {st['status']}\n\n"
+    if st["previous_version"]:
+        body += f"Previous release: {link(st['previous_version'], 'release', 'Baseline')}\n\n"
+    docs = {"mvp": "MVP", "dev": "Development-Report", "test": "Test-Summary", "release": "Release-Notes"}
+    body += "## Cycle documents\n\n" + "\n".join(f"- {link(v, s, docs[s])}" for s in STAGES) + "\n\n"
+    body += "\n".join(rows) + "\n\nGenerated from JSON by VaultRelay. Record gates through the CLI; editing this view does not change state."
+    write_text(vault(root) / "Current-Cycle.md", note(f"Current Cycle — v{v}", {"version": v, "stage": st["stage"], "status": st["status"]}, body))
+
+
+def save_state(root, cfg, st):
+    write_json(cycle_state(root, st["version"]), st)
+    write_json(meta(root) / "current.json", st)
+    render(root, cfg, st)
+
+
+def build_cycle(root, cfg, v, previous=None):
+    p = cycle_path(root, v)
+    if p.exists():
+        raise WorkflowError(f"Cycle v{v} already exists.")
+    base = {"version": v, "status": "draft"}
+    previous_text = f"\n## Previous baseline\n{link(previous, 'release', 'Baseline')}\n\nReview feedback, limitations and affected requirements.\n" if previous else ""
+    def create(stage, filename, title, body, owner):
+        write_text(p / STAGE_DIR[stage] / (filename + ".md"), note(title, {**base, "owner": owner}, body))
+    create("mvp", "MVP", f"MVP v{v}", """## Objective
+TODO: define user problem and measurable success.
+
+## In scope
+- TODO
+
+## Out of scope
+- TODO
+
+## Requirements
+- Link approved requirement notes.
+
+## Acceptance criteria
+- Given ... When ... Then ...
+
+## Impact analysis
+- New / modified / unchanged behavior:
+- Affected components and tests:
+""" + previous_text, "product-owner")
+    create("mvp", "Requirement-Template", "REQ-XXX — requirement", """## User story
+As a ... I want ... so that ...
+
+## Preconditions and business rules
+TODO
+
+## Acceptance criteria
+AC-XXX: Given ... When ... Then ...
+
+## Trace references
+- API:
+- UI:
+- Test:
+""", "product-agent")
+    create("mvp", "Approval", "MVP approval", "Record approver, approved scope/criteria link, date and decision. Use CLI to record gate evidence.", "product-owner")
+    if "backend" in cfg["components"]:
+        create("dev", "Backend-Spec", "Backend technical specification", """## Requirements and architecture
+- Linked requirement IDs:
+- Service changes:
+- Data model and migrations:
+- Validation, authorization and concurrency:
+- Unit tests:
+""", "backend-agent")
+    if "frontend" in cfg["components"]:
+        create("dev", "Frontend-Spec", "Frontend technical specification", """## Requirements and UI
+- Linked requirement IDs:
+- Screens, components and states:
+- API operation IDs and error mapping:
+- Mock data:
+- Accessibility and tests:
+""", "frontend-agent")
+    create("dev", "API-Contract", "API contract", """## Contract ownership
+Backend owns internal APIs; frontend-only projects document verified external contracts.
+If no API is needed, document why and record that evidence for the gate.
+
+## Operation
+- Requirement ID:
+- Operation ID, method and path:
+- Authentication:
+- Request body and schema:
+- Response codes, schema and examples:
+- Error mapping:
+- Compatibility:
+
+## Machine-readable spec
+See openapi.yaml. Replace the draft before recording contract validation.
+""", "backend-agent" if "backend" in cfg["components"] else "frontend-agent")
+    write_text(p / STAGE_DIR["dev"] / "openapi.yaml", 'openapi: "3.1.0"\ninfo:\n  title: "Draft API contract"\n  version: "0.1.0"\npaths: {}\n')
+    create("dev", "Development-Report", "Development report", "## Implementation\n- Requirements completed:\n- Commits/PRs:\n- Tests and contract validation evidence:\n- Integration status:\n- Outstanding issues:\n", "development-agents")
+    create("test", "Test-Plan", "Test plan", "## Scope and environments\nTODO\n\n## Techniques and data\nTODO\n\n## Exit criteria\nTODO\n", "qa-agent")
+    create("test", "Test-Case-Template", "TC-XXX — test case", "## Trace\n- Requirement and acceptance criterion:\n- API/UI ID:\n\n## Preconditions and test data\nTODO\n\n## Steps\n1. TODO\n\n## Test oracle / expected result\nApproved requirement and contract, not implementation output alone.\n\n## Actual result and evidence\nNot executed.\n", "qa-agent")
+    create("test", "Defect-Template", "BUG-XXX — defect", "## Trace\n- Requirement and test case:\n- Build/commit:\n\n## Reproduction steps\nTODO\n\n## Expected vs actual\nTODO\n\n## Severity, owner, evidence and retest\nTODO\n", "qa-agent")
+    create("test", "Test-Summary", "Test summary", "## Execution\n- Build/commit tested:\n- Total / passed / failed / skipped:\n- Blocking defects:\n- Regression evidence:\n- UAT decision and approver:\n", "qa-agent")
+    create("release", "Release-Notes", "Release notes", "## Added / changed / fixed\nTODO\n\n## Known limitations\nTODO\n\n## Feedback and next MVP candidates\nTODO\n", "release-agent")
+    create("release", "Release-Plan", "Release plan", "## Deployment order and environment\nTODO\n\n## Approval and rollback\nTODO\n\n## Smoke tests and monitoring\nTODO\n", "release-agent")
+    create("release", "Baseline", "Release baseline", "Record actual tested and released commit SHA/tag for every component and the knowledge repository; API contract revision, migration (if applicable), environment, verification and release approval. Never invent evidence.", "release-agent")
+    create("release", "Retrospective", "Retrospective", "## Feedback / metrics\nTODO\n\n## Lessons and technical debt\nTODO\n\n## Next MVP candidates\nTODO\n", "product-owner")
+    st = initial_state(cfg, v, previous)
+    save_state(root, cfg, st)
+
+
+def agent_rules(cfg, role):
+    components = ", ".join(cfg["components"])
+    return f"""# AGENTS.md — {role}
+
+Project: {cfg['name']}
+
+## Before every task
+1. Locate the shared vault: {"./obsidian" if role == "workspace" else "." if role == "knowledge" else "../obsidian"}.
+2. Read Current-Cycle.md and _workflow/project.json, then the active version's approved requirements, contract and relevant evidence.
+3. Read pending messages: `vaultrelay inbox --to {role if role in cfg['components'] else 'product'}`.
+4. Follow active lifecycle stage and do not invent API endpoints, approvals, tests or deployment results.
+
+## Ownership
+- Components: {components}.
+- Product: MVP scope, acceptance criteria, human approval.
+- Backend: API/data contracts, implementation, integration evidence (if present).
+- Frontend: UI/client implementation and integration evidence (if present).
+- QA: independent oracle, test cases, defects and verification.
+- Release owner: deployment/rollback and exact released commits.
+- Only the designated operator records gates and advances the lifecycle. The CLI does not authenticate people.
+
+## Cross-project handoffs
+Use `vaultrelay message --from ROLE --to ROLE --subject "..." --body "..." --ref "REQ-001"`.
+Recipients read inbox, then acknowledge only after reviewing the message.
+Use requirement IDs and link to exact contract revision and commits. Respect repo boundaries.
+Do not store secrets or credentials in the vault. Do not rewrite historical released cycles.
+"""
+
+
+def tool_instructions(directory, cfg):
+    """Small pointers for selected coding agents; AGENTS.md stays canonical."""
+    selected = cfg["agent"].lower()
+    common = "Read AGENTS.md in this directory first. Follow its shared vault, lifecycle, and handoff rules.\n"
+    if "claude" in selected:
+        write_text(directory / "CLAUDE.md", "# Project instructions\n\n@AGENTS.md\n")
+    if "cursor" in selected:
+        write_text(directory / ".cursor/rules/vaultrelay.mdc", '---\ndescription: Shared lifecycle instructions\nalwaysApply: true\n---\n\n' + common)
+    if "copilot" in selected:
+        write_text(directory / ".github/copilot-instructions.md", common)
+    if "gemini" in selected:
+        write_text(directory / "GEMINI.md", "# Project instructions\n\n@./AGENTS.md\n")
+
+
+def scaffold(dest, cfg, v):
+    if dest.exists():
+        raise WorkflowError(f"Destination already exists: {dest}. Choose a new directory; nothing was overwritten.")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Stage all content in a sibling directory and publish only after success.
+    with tempfile.TemporaryDirectory(prefix=".vaultrelay-", dir=dest.parent) as temp:
+        root = Path(temp) / "workspace"
+        root.mkdir()
+        write_json(meta(root) / "project.json", cfg)
+        write_text(root / "AGENTS.md", agent_rules(cfg, "workspace"))
+        tool_instructions(root, cfg)
+        write_text(vault(root) / "AGENTS.md", agent_rules(cfg, "knowledge"))
+        write_text(root / ".gitignore", ".env\n.env.*\n!.env.example\n**/.obsidian/workspace*.json\n**/.DS_Store\n__pycache__/\n")
+        write_text(vault(root) / ".gitignore", ".obsidian/workspace*.json\n.env\n.env.*\n_workflow/.lock/\n")
+        summary = "\n".join(f"- {k}: {val}" for k, val in cfg.items() if k in CHOICES)
+        write_text(root / "README.md", f"# {cfg['name']}\n\nGenerated by VaultRelay.\n\n## Stack\n{summary}\n\nOpen obsidian/ as an Obsidian vault. Run `vaultrelay status` from any component.\n\nComponents are independent directories; initialize Git repositories separately if desired. No framework or SDK has been installed.\n")
+        write_text(vault(root) / "Dashboard.md", "# Project dashboard\n\n- [[Current-Cycle]]\n- [[00-Knowledge/Project-Overview]]\n- [[00-Knowledge/System-Architecture]]\n- [[02-Backlog/Backlog]]\n- [[03-Agent-Communication/README]]\n- [[04-Decisions/ADR-Template]]\n")
+        write_text(vault(root) / "00-Knowledge/Project-Overview.md", f"# {cfg['name']}\n\n## Vision\nTODO\n\n## Selected stack\n{summary}\n\nCurrent released knowledge: none until first verified release.\n")
+        write_text(vault(root) / "00-Knowledge/System-Architecture.md", "# System architecture\n\nDocument current released components, boundaries and dependencies here. Link approved release baseline.\n")
+        write_text(vault(root) / "00-Knowledge/Business-Rules.md", "# Released business rules\n\nReference approved released requirements. Do not place draft rules here.\n")
+        write_text(vault(root) / "00-Knowledge/API-Index.md", "# Released API index\n\nLink the exact released OpenAPI contract. Draft contracts live under their cycle.\n")
+        write_text(vault(root) / "02-Backlog/Backlog.md", "# Product backlog\n\n- TODO: priority, user impact, source and proposed version.\n")
+        write_text(vault(root) / "03-Agent-Communication/README.md", "# Cross-project handoffs\n\nUse vaultrelay message, inbox and ack. Markdown messages are durable; acknowledgments appear in separate notes. No agent is automatically started.\n")
+        write_text(vault(root) / "04-Decisions/ADR-Template.md", "# ADR-XXX\n\n## Context\nTODO\n\n## Decision / alternatives\nTODO\n\n## Consequences\nTODO\n")
+        for r in cfg["components"]:
+            write_text(root / r / "AGENTS.md", agent_rules(cfg, r))
+            tool_instructions(root / r, cfg)
+            write_text(root / r / "README.md", f"# {cfg['name']} — {r}\n\nSelected stack: {cfg[r]}\n\nInitialize your framework manually in this directory. Shared context: ../obsidian.\n")
+            write_text(root / r / ".gitignore", ".env\n.env.*\n!.env.example\n__pycache__/\nnode_modules/\n.dart_tool/\n")
+        build_cycle(root, cfg, v)
+        os.rename(root, dest)
+    print(f"Created {dest}\nOpen {dest / 'obsidian'} in Obsidian.\nNext: cd {json.dumps(str(dest))} && vaultrelay status")
+
+
+@contextlib.contextmanager
+def lock(root):
+    p = meta(root) / ".lock"
+    try:
+        p.mkdir()
+    except FileExistsError:
+        raise WorkflowError("Workspace mutation lock exists. If no process is running, remove obsidian/_workflow/.lock manually.")
+    try:
+        yield
+    finally:
+        p.rmdir()
+
+
+def roles(cfg):
+    return ["product", *cfg["components"], "qa", "release"]
+
+
+def verify_role(cfg, r):
+    if r not in roles(cfg):
+        raise WorkflowError(f"Unknown role {r}. Available: {', '.join(roles(cfg))}")
+
+
+def cmd_status(root, cfg, args):
+    st = state(root)
+    print(f"{cfg['name']} | v{st['version']} | {st['stage'].upper()} | {st['status']}")
+    for stage, items in st["gates"].items():
+        print(f"  {stage.upper()}: {sum(v is not None for v in items.values())}/{len(items)} gates")
+        if stage == st["stage"] and st["status"] == "in_progress":
+            for gate, value in items.items():
+                print(f"    [{'x' if value else ' '}] {gate}")
+
+
+def require_active(st):
+    if st["status"] != "in_progress":
+        raise WorkflowError("This cycle is released. Start the next cycle instead.")
+
+
+def cmd_record(root, cfg, args):
+    st = state(root)
+    require_active(st)
+    stage = st["stage"]
+    if args.gate not in st["gates"][stage]:
+        raise WorkflowError(f"Gate not valid for {stage}: {args.gate}. Run status.")
+    evidence, by = clean(args.evidence), clean(args.by)
+    st["gates"][stage][args.gate] = {"evidence": evidence, "by": by, "at": now()}
+    st["history"].append({"event": "gate-recorded", "stage": stage, "gate": args.gate, "by": by, "evidence": evidence, "at": now()})
+    save_state(root, cfg, st)
+    print(f"Recorded {args.gate}. Evidence is operator-attested, not independently verified.")
+
+
+def cmd_advance(root, cfg, args):
+    st = state(root)
+    require_active(st)
+    stage = st["stage"]
+    missing = [g for g, v in st["gates"][stage].items() if not v]
+    if missing:
+        raise WorkflowError("Missing gate evidence: " + ", ".join(missing))
+    if stage == "release":
+        st["status"] = "released"
+        st["history"].append({"event": "released", "at": now()})
+        # Exact recorded evidence, not fabricated commit SHAs.
+        write_json(cycle_path(root, st["version"]) / "release-baseline.json", {"version": st["version"], "released_at": now(), "evidence": st["gates"]["release"]})
+    else:
+        st["stage"] = STAGES[STAGES.index(stage) + 1]
+        st["history"].append({"event": "advanced", "from": stage, "to": st["stage"], "at": now()})
+    save_state(root, cfg, st)
+    print(f"{stage.upper()} complete -> {st['stage'].upper()} ({st['status']})")
+
+
+def cmd_return(root, cfg, args):
+    st = state(root)
+    require_active(st)
+    if st["stage"] not in ("test", "release"):
+        raise WorkflowError("Return to DEV is allowed from TEST or RELEASE only.")
+    old = st["stage"]
+    by, reason = clean(args.by), clean(args.reason)
+    st["history"].append({"event": "returned-to-dev", "from": old, "by": by, "reason": reason, "at": now(), "invalidated_evidence": {s: st["gates"][s].copy() for s in ("dev", "test", "release")}})
+    for s in ("dev", "test", "release"):
+        st["gates"][s] = {k: None for k in st["gates"][s]}
+    st["stage"] = "dev"
+    save_state(root, cfg, st)
+    print("Returned to DEV; DEV, TEST and RELEASE gates reset. Prior evidence retained in history.")
+
+
+def cmd_next(root, cfg, args):
+    st = state(root)
+    if st["status"] != "released":
+        raise WorkflowError("Finish RELEASE first.")
+    v = validate_version(args.version)
+    if version_tuple(v) <= version_tuple(st["version"]):
+        raise WorkflowError("Next version must be greater than the released version.")
+    build_cycle(root, cfg, v, st["version"])
+    print(f"Started MVP v{v}; previous baseline v{st['version']} referenced.")
+
+
+def message_dir(root):
+    return vault(root) / "03-Agent-Communication"
+
+
+def cmd_message(root, cfg, args):
+    st = state(root)
+    require_active(st)
+    verify_role(cfg, args.sender)
+    verify_role(cfg, args.to)
+    ident = "MSG-" + uuid.uuid4().hex[:12]
+    subject, body = clean(args.subject), args.body.strip()
+    if not body:
+        raise WorkflowError("Message body is required.")
+    obj = {"id": ident, "cycle": st["version"], "stage": st["stage"], "from": args.sender, "to": args.to, "subject": subject, "body": body, "refs": args.ref, "created_at": now()}
+    write_json(message_dir(root) / "data" / (ident + ".json"), obj)
+    write_text(message_dir(root) / "Messages" / (ident + ".md"), note(subject, {k: v for k, v in obj.items() if k != "body"}, body))
+    print(f"{ident}: {args.sender} -> {args.to}")
+
+
+def cmd_inbox(root, cfg, args):
+    verify_role(cfg, args.to)
+    found = 0
+    for p in sorted((message_dir(root) / "data").glob("MSG-*.json")):
+        obj = read_json(p)
+        if obj["to"] != args.to:
+            continue
+        ack = (message_dir(root) / "Acknowledgments" / (obj["id"] + ".md")).exists()
+        if ack and not args.all:
+            continue
+        found += 1
+        print(f"{obj['id']} | {obj['from']} -> {obj['to']} | v{obj['cycle']} | {'acknowledged' if ack else 'pending'}\n{obj['subject']}\n{obj['body']}\nRefs: {', '.join(obj['refs'])}\n")
+    print(f"{found} message(s).")
+
+
+def cmd_ack(root, cfg, args):
+    verify_role(cfg, args.to)
+    if not re.fullmatch(r"MSG-[a-f0-9]{12}", args.id):
+        raise WorkflowError("Invalid message ID.")
+    p = message_dir(root) / "data" / (args.id + ".json")
+    if not p.is_file():
+        raise WorkflowError("Message not found.")
+    obj = read_json(p)
+    if obj["to"] != args.to:
+        raise WorkflowError("Only the addressed role may acknowledge.")
+    note_path = message_dir(root) / "Acknowledgments" / (args.id + ".md")
+    if note_path.exists():
+        raise WorkflowError("Message already acknowledged.")
+    write_text(note_path, note(f"Acknowledgment — {args.id}", {"message_id": args.id, "by": args.to, "at": now()}, args.note))
+    print(f"Acknowledged {args.id}.")
+
+
+def parser():
+    p = argparse.ArgumentParser(prog="vaultrelay", description=__doc__)
+    p.add_argument("--version", action="version", version=VERSION)
+    p.add_argument("--workspace", default=".", help="Workspace path (default: locate from current directory)")
+    sub = p.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init", help="Interactive project setup")
+    init.add_argument("--non-interactive", action="store_true")
+    init.add_argument("--name")
+    init.add_argument("--mode", choices=MODES)
+    for k in CHOICES:
+        init.add_argument("--" + k)
+    init.add_argument("--version")
+    init.add_argument("--path")
+    sub.add_parser("status")
+    r = sub.add_parser("record", help="Record evidence for a current-stage gate")
+    r.add_argument("gate")
+    r.add_argument("--evidence", required=True)
+    r.add_argument("--by", required=True)
+    sub.add_parser("advance", help="Advance only when current gates have recorded evidence")
+    ret = sub.add_parser("return-dev", help="Return from TEST/RELEASE to DEV and invalidate evidence")
+    ret.add_argument("--reason", required=True)
+    ret.add_argument("--by", required=True)
+    nxt = sub.add_parser("next", help="Start next MVP after release")
+    nxt.add_argument("--version", required=True)
+    msg = sub.add_parser("message")
+    msg.add_argument("--from", dest="sender", required=True)
+    msg.add_argument("--to", required=True)
+    msg.add_argument("--subject", required=True)
+    msg.add_argument("--body", required=True)
+    msg.add_argument("--ref", action="append", default=[])
+    inbox = sub.add_parser("inbox")
+    inbox.add_argument("--to", required=True)
+    inbox.add_argument("--all", action="store_true")
+    ack = sub.add_parser("ack")
+    ack.add_argument("id")
+    ack.add_argument("--to", required=True)
+    ack.add_argument("--note", default="Reviewed.")
+    return p
+
+
+def main(argv=None):
+    try:
+        args = parser().parse_args(argv)
+        if args.command == "init":
+            cfg, v, dest = collect(args)
+            print("\n" + json.dumps(cfg, indent=2, ensure_ascii=False))
+            print(f"Version: {v}\nDestination: {dest}")
+            if not args.non_interactive and select("Create workspace?", ["Yes", "No"], 1) != "Yes":
+                print("Cancelled; no files created.")
+                return 0
+            scaffold(dest, cfg, v)
+        else:
+            root = find_root(args.workspace)
+            cfg = config_for(root)
+            action = {"status": cmd_status, "record": cmd_record, "advance": cmd_advance, "return-dev": cmd_return, "next": cmd_next, "message": cmd_message, "inbox": cmd_inbox, "ack": cmd_ack}[args.command]
+            if args.command in ("status", "inbox"):
+                action(root, cfg, args)
+            else:
+                with lock(root):
+                    action(root, cfg, args)
+        return 0
+    except (WorkflowError, OSError, ValueError, KeyError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, EOFError):
+        print("\nCancelled or input unavailable.", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
