@@ -13,7 +13,11 @@ import sys
 import tempfile
 import uuid
 
-VERSION = "0.3.0"
+# When run directly, share the same module and error type with helper modules.
+if __name__ == "__main__":
+    sys.modules.setdefault("vaultrelay", sys.modules[__name__])
+
+VERSION = "0.4.0"
 STAGES = ("mvp", "dev", "test", "release")
 STAGE_DIR = {s: f"0{i + 1}-{s.upper()}" for i, s in enumerate(STAGES)}
 MODES = {
@@ -222,8 +226,11 @@ def link(version, stage, filename, label=None):
 
 
 def initial_state(config, v, previous=None):
+    required = gates(config)
+    if previous is None and any(s.get("kind") != "new" for s in config.get("component_sources", {}).values()):
+        required["mvp"].append("imported-baseline-reviewed")
     return {"version": v, "previous_version": previous, "stage": "mvp", "status": "in_progress",
-            "created_at": now(), "gates": {s: {g: None for g in names} for s, names in gates(config).items()},
+            "created_at": now(), "gates": {s: {g: None for g in names} for s, names in required.items()},
             "history": [{"event": "cycle-created", "at": now()}]}
 
 
@@ -239,6 +246,8 @@ def render(root, cfg, st):
     if st["previous_version"]:
         body += f"Previous release: {link(st['previous_version'], 'release', 'Baseline')}\n\n"
     docs = {"mvp": "MVP", "dev": "Development-Report", "test": "Test-Summary", "release": "Release-Notes"}
+    if "imported-baseline-reviewed" in st["gates"]["mvp"]:
+        body += f"Imported baseline: {link(v, 'mvp', 'Imported-Baseline')} (observation, not a release)\n\n"
     body += "## Cycle documents\n\n" + "\n".join(f"- {link(v, s, docs[s])}" for s in STAGES) + "\n\n"
     if "mcp" in cfg["components"]:
         body += "## Product MCP documents\n\n" + "\n".join(
@@ -496,6 +505,8 @@ def scaffold_mcp(root, dest, cfg):
             write_text(root / ".vaultrelay/mcp/local" / (role + suffix), mcp_config(dest, role, write, fmt))
         if role not in cfg["components"] and role != "product":
             continue
+        if role != "product" and cfg.get("component_sources", {}).get(role, {}).get("kind", "new") != "new":
+            continue  # imported repos are never modified during initialization
         directory = root if role == "product" else root / role
         if "codex" in selected:
             write_text(directory / ".codex/config.toml", mcp_config(dest, role, write, "codex"))
@@ -564,6 +575,15 @@ Workspace MCP (optional tooling for coding agents) is configured separately unde
     write_text(vault(root) / "00-Knowledge/MCP-Index.md", "# Released MCP capability index\n\nLink verified release contracts, server versions and supported clients only.\n")
 
 
+def scaffold_component(root, cfg, r):
+    write_text(root / r / "AGENTS.md", agent_rules(cfg, r))
+    tool_instructions(root / r, cfg)
+    write_text(root / r / "README.md", f"# {cfg['name']} — {r}\n\nSelected stack: {cfg['mcp_stack'] if r == 'mcp' else cfg[r]}\n\nInitialize your framework manually in this directory. Shared context: ../obsidian.\n")
+    write_text(root / r / ".gitignore", ".env\n.env.*\n!.env.example\n__pycache__/\nnode_modules/\n.dart_tool/\n" + MCP_LOCAL_IGNORES)
+    if r == "mcp":
+        scaffold_product_mcp(root, cfg)
+
+
 def scaffold(dest, cfg, v):
     if dest.exists():
         raise WorkflowError(f"Destination already exists: {dest}. Choose a new directory; nothing was overwritten.")
@@ -592,14 +612,18 @@ def scaffold(dest, cfg, v):
         if "mcp" in cfg["components"]:
             dashboard = vault(root) / "Dashboard.md"
             write_text(dashboard, dashboard.read_text(encoding="utf-8") + "- [[00-Knowledge/MCP-Index]]\n")
+        from vaultrelay_integrations import prepare_component, make_baseline
+        observations = {}
         for r in cfg["components"]:
-            write_text(root / r / "AGENTS.md", agent_rules(cfg, r))
-            tool_instructions(root / r, cfg)
-            write_text(root / r / "README.md", f"# {cfg['name']} — {r}\n\nSelected stack: {cfg['mcp_stack'] if r == 'mcp' else cfg[r]}\n\nInitialize your framework manually in this directory. Shared context: ../obsidian.\n")
-            write_text(root / r / ".gitignore", ".env\n.env.*\n!.env.example\n__pycache__/\nnode_modules/\n.dart_tool/\n" + MCP_LOCAL_IGNORES)
-        if "mcp" in cfg["components"]:
-            scaffold_product_mcp(root, cfg)
+            report = prepare_component(root, cfg, r)
+            if report is None:
+                scaffold_component(root, cfg, r)
+            else:
+                observations[r] = report
+        if "mcp" in cfg["components"] and not (vault(root) / "00-Knowledge/MCP-Index.md").exists():
+            write_text(vault(root) / "00-Knowledge/MCP-Index.md", "# Released MCP capability index\n\nLink verified release contracts only.\n")
         build_cycle(root, cfg, v)
+        make_baseline(root, cfg, v, observations)
         scaffold_mcp(root, dest, cfg)
         os.rename(root, dest)
     print(f"Created {dest}\nOpen {dest / 'obsidian'} in Obsidian.\nNext: cd {json.dumps(str(dest))} && vaultrelay status")
@@ -781,7 +805,7 @@ def parser():
     p.add_argument("--version", action="version", version=VERSION)
     p.add_argument("--workspace", default=".", help="Workspace path (default: locate from current directory)")
     sub = p.add_subparsers(dest="command", required=True)
-    init = sub.add_parser("init", help="Interactive project setup")
+    init = sub.add_parser("init", aliases=["import"], help="Create a workspace; import supports existing components")
     init.add_argument("--non-interactive", action="store_true")
     init.add_argument("--name")
     init.add_argument("--mode", choices=MODES)
@@ -789,6 +813,7 @@ def parser():
         init.add_argument("--" + k)
     init.add_argument("--version")
     init.add_argument("--path")
+    init.add_argument("--source", action="append", default=[], metavar="ROLE=SOURCE", help="new, local:PATH or git:URL; repeat per component")
     init.add_argument("--mcp-stack", help="Product MCP Server technology (custom values accepted)")
     init.add_argument("--mcp-transport", choices=MCP_TRANSPORTS, help="Product MCP Server transport")
     init.add_argument("--workspace-mcp", "--mcp", dest="mcp", nargs="?", const="handoff", choices=["off", "read-only", "handoff"], help="Optional workspace MCP connection for coding agents (legacy --mcp alias)")
@@ -801,6 +826,19 @@ def parser():
     mc.add_argument("--allow-handoff", action="store_true")
 
     sub.add_parser("status")
+    sub.add_parser("scan", help="Inspect component metadata without running project code")
+    sub.add_parser("doctor", help="Check workspace and component configuration")
+    integ = sub.add_parser("integrate", help="Preview or apply safe AGENTS.md / MCP configuration merge")
+    integ.add_argument("--role", required=True, choices=["backend", "frontend", "mcp"])
+    integ.add_argument("--apply", action="store_true")
+    baseline = sub.add_parser("baseline", help="Record human review of imported baseline")
+    baseline.add_argument("--by", required=True)
+    baseline.add_argument("--evidence", required=True)
+    attach = sub.add_parser("attach", help="Add a new component during a fresh MVP")
+    attach.add_argument("--role", required=True, choices=["backend", "frontend", "mcp"])
+    attach.add_argument("--source", required=True, help="new, local:PATH or git:URL")
+    attach.add_argument("--stack")
+    attach.add_argument("--transport", choices=MCP_TRANSPORTS, default="stdio")
     r = sub.add_parser("record", help="Record evidence for a current-stage gate")
     r.add_argument("gate")
     r.add_argument("--evidence", required=True)
@@ -830,8 +868,10 @@ def parser():
 def main(argv=None):
     try:
         args = parser().parse_args(argv)
-        if args.command == "init":
+        if args.command in ("init", "import"):
+            from vaultrelay_integrations import configure_sources
             cfg, v, dest = collect(args)
+            configure_sources(args, cfg, dest)
             print("\n" + json.dumps(cfg, indent=2, ensure_ascii=False))
             print(f"Version: {v}\nDestination: {dest}")
             if not args.non_interactive and select("Create workspace?", ["Yes", "No"], 1) != "Yes":
@@ -841,6 +881,21 @@ def main(argv=None):
         else:
             root = find_root(args.workspace)
             cfg = config_for(root)
+            if args.command in ("scan", "doctor", "integrate", "baseline", "attach"):
+                import vaultrelay_integrations as vi
+                if args.command == "scan":
+                    vi.cmd_scan(root, cfg, args)
+                elif args.command == "doctor":
+                    return vi.cmd_doctor(root, cfg, args)
+                else:
+                    with lock(root):
+                        if args.command == "integrate":
+                            vi.integrate(root, cfg, args.role, args.apply)
+                        elif args.command == "baseline":
+                            vi.cmd_baseline(root, cfg, args)
+                        else:
+                            vi.attach(root, cfg, args)
+                return 0
             if args.command == "mcp-config":
                 verify_role(cfg, args.role)
                 print(mcp_config(root, args.role, args.allow_handoff, args.format), end="")

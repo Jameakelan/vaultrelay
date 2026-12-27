@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "vaultrelay"
-version = "0.3.0"
+version = "0.4.0"
 description = "Obsidian-based lifecycle workflow and cross-project agent handoffs"
 requires-python = ">=3.10"
 readme = "README.md"
@@ -18,4 +18,4 @@ mcp = ["mcp>=1.29,<2"]
 vaultrelay = "vaultrelay:main"
 
 [tool.setuptools]
-py-modules = ["vaultrelay", "vaultrelay_mcp"]
+py-modules = ["vaultrelay", "vaultrelay_mcp", "vaultrelay_integrations"]

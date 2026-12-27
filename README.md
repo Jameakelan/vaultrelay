@@ -99,7 +99,119 @@ workspace MCP's local stdio transport. Scaffolded product directories contain
 instructions, source/test placeholders and an environment template, not SDK
 installation or an implemented server.
 
-Start with a **new** directory. Existing directories are rejected to prevent overwrite. Framework choices are documentation metadata, not framework generators. Selecting Claude Code, Cursor, GitHub Copilot or Gemini CLI adds a lightweight instruction pointer to the shared AGENTS.md convention; the tools are not installed or launched.
+Start with a **new workspace** directory. Existing directories are rejected to prevent overwrite; existing source repositories can be linked or cloned with the import command below. Framework choices are documentation metadata, not framework generators. Selecting Claude Code, Cursor, GitHub Copilot or Gemini CLI adds a lightweight instruction pointer to the shared AGENTS.md convention; the tools are not installed or launched.
+
+## Existing projects (v0.4.0)
+
+VaultRelay supports three project origins independently of the seven component
+combinations:
+
+- **Greenfield:** all selected components are new scaffolds.
+- **Brownfield:** all selected components are linked existing directories or Git clones.
+- **Hybrid:** new scaffolds and existing components share a single vault.
+
+Create a **new knowledge workspace**, not a replacement for your source repo.
+Use `vaultrelay import` for an interactive source wizard (new, existing local
+directory, or Git repository per component). The original `vaultrelay init`
+wizard is unchanged; both commands also support repeatable `--source ROLE=SOURCE`
+flags for unattended imports. Omitted sources default to new in non-interactive mode.
+
+### Existing Flutter project
+
+```sh
+vaultrelay import --non-interactive --name GLUBZ --mode frontend \
+  --frontend Flutter --source 'frontend=local:/Users/me/projects/glubz-app' \
+  --agent Codex --workspace-mcp handoff --path glubz-knowledge
+```
+
+The external Flutter directory stays where it is and is not copied, moved,
+or edited. The workspace stores its resolved path in project.json. An external
+component must use `vaultrelay --workspace /path/to/glubz-knowledge ...` from
+outside the workspace because ancestor discovery does not resolve detached paths.
+
+### Hybrid: existing frontend, Git backend, new MCP
+
+```sh
+vaultrelay import --non-interactive --name Demo --mode all \
+  --source 'frontend=local:/path/to/frontend' \
+  --source 'backend=git:https://github.com/OWNER/REPO.git' \
+  --source mcp=new --mcp-stack 'Python (FastMCP)' \
+  --mcp-transport stdio --workspace-mcp handoff --path demo-knowledge
+```
+
+Git sources clone into the new workspace component directory without initializing
+over the original project or recursing into submodules. HTTPS, SSH, git@host:path
+and local Git repositories are accepted; embedded HTTPS credentials and helper
+protocols are rejected. Configure private-repo access with your existing Git
+credentials before starting. Import does not install dependencies, execute
+project code, or push commits. Only clone committed repository content; use
+local linking to work with existing uncommitted changes.
+
+### Scan and imported baseline
+
+```sh
+cd glubz-knowledge
+vaultrelay scan
+vaultrelay status
+vaultrelay baseline --by "Product Owner" --evidence "Reviewed imported baseline and repository state"
+```
+
+Scan detects common manifest/dependency markers (Flutter/Dart, Node/React,
+Next.js, Vue, NestJS, Express, Python/FastAPI/Django/MCP, Java, Go, Rust),
+source/test directory presence, Git HEAD and dirty status. Detection is
+heuristic, not an architectural analysis or proof of product behavior.
+No environment files or source contents are printed. Review and expand
+`obsidian/01-Lifecycle/v0.1.0/01-MVP/Imported-Baseline.md` with actual
+requirements and evidence. The imported baseline is deliberately **not**
+a release; the additional imported-baseline-reviewed gate must be recorded
+before advancing the initial MVP. Review is operator-attested and subsequent
+normal cycles do not repeat the initial import gate.
+
+### Safe instructions and MCP configuration
+
+Existing projects are read-only during import. If the workspace MCP is enabled,
+central snippets are generated in `.vaultrelay/mcp/local/` for each role even
+when its repository is external. To preview and explicitly apply a merge:
+
+```sh
+vaultrelay integrate --role frontend
+vaultrelay integrate --role frontend --apply
+```
+
+The plan appends a delimited VaultRelay block to existing AGENTS.md (preserving
+prior text), and adds the named vaultrelay MCP server while preserving other
+server entries/settings. Supported formats are the selected client's Codex TOML,
+Claude/Cursor/Gemini JSON or VS Code JSON. For existing TOML files, validation
+requires Python 3.11+ (on Python 3.10 use the central snippet manually).
+Malformed JSON/TOML, a conflicting VaultRelay block/entry, duplicate JSON keys,
+and symlinked config paths are refused before writes. Re-applying equivalent
+configuration is idempotent. The tool does not automatically edit gitignore,
+client trust settings, or source code in imported repositories. Review the
+diff and keep absolute-path configs local; existing tool-specific instructions
+may need a reference to AGENTS.md. Merges are preflighted and per-file atomic,
+not a distributed transaction across separate files/repos.
+
+### Add a component to an existing VaultRelay workspace
+
+```sh
+vaultrelay attach --role frontend --source 'local:/path/to/frontend' --stack Flutter
+vaultrelay attach --role mcp --source new --stack 'Python (FastMCP)' --transport stdio
+vaultrelay doctor
+```
+
+Attach adds a previously unselected role during a fresh MVP before any gate
+evidence has been recorded. It supports new, local and Git sources, adds missing
+templates and role-specific gates, and preserves existing requirement notes.
+It does not replace an existing role or alter a released cycle. After a release,
+start the next MVP before attaching. If existing source is attached, it adds
+an imported-baseline gate for that cycle. Use integrate separately for project
+config. Doctor reports missing component paths, missing cycle state, optional
+SDK availability and missing/stale central MCP snippets. It is a basic local
+configuration check, not a live health or security test.
+
+Older workspaces without component_sources keep their original role-directory
+convention and remain usable. No automatic relocation of existing code or
+configuration is performed.
 
 ## Generated workspace
 
