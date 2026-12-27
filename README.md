@@ -2,7 +2,7 @@
 
 **Shared knowledge. Independent projects. One development lifecycle.**
 
-VaultRelay is a dependency-free Python CLI that generates an Obsidian-centred engineering workspace. Backend and frontend projects share requirements, API contracts, test evidence and cross-project handoffs without sharing a codebase.
+VaultRelay is a Python CLI (no runtime dependencies unless MCP is enabled) that generates an Obsidian-centred engineering workspace. Backend and frontend projects share requirements, API contracts, test evidence and cross-project handoffs without sharing a codebase.
 
 ## Quick start
 
@@ -36,7 +36,7 @@ Or run from the clone at any time using its absolute path:
 python3 /path/to/vaultrelay/vaultrelay.py --workspace /path/to/workspace status
 ```
 
-Use `vaultrelay --help` for commands and `vaultrelay init --help` for configuration flags. No framework, SDK, database, Obsidian plugin or AI agent is automatically installed.
+Use `vaultrelay --help` for commands and `vaultrelay init --help` for configuration flags. No application framework, database, Obsidian plugin or AI agent is automatically installed. MCP is an optional Python dependency; install the extra to run the server.
 
 ## Interactive setup
 
@@ -47,6 +47,7 @@ The wizard asks:
 - Database (if backend is present).
 - Coding agent: Codex, Claude Code, Cursor, Copilot, Gemini CLI, multiple or custom.
 - Testing approach and CI/CD preference.
+- Optional MCP connection mode: off, read-only, or handoff (read + send/ack).
 - Initial product version and output directory.
 - Review and confirm before creating any files.
 
@@ -163,6 +164,129 @@ vaultrelay ack MSG-0123456789ab --to frontend --note "Reviewed contract."
 
 A message contains the version, stage, sender, receiver, references and timestamp in JSON and an Obsidian-readable Markdown note. Acknowledgment is recorded separately. Available roles: product, selected component(s), qa, release. Agents are **not automatically invoked**: run agents separately and instruct them to check inboxes, or integrate an external orchestrator later. CLI name and role are not authentication or permission boundaries.
 
+## MCP: connect coding agents to the vault
+
+VaultRelay v0.2.0 includes a real local Model Context Protocol (MCP) server,
+using the official Python MCP SDK and stdio transport. No separate Obsidian
+plugin is needed. The coding agent launches the process when it connects.
+This is a shared-vault tool server, **not** a remote agent orchestration service or a
+server that automatically exposes your application's API endpoints.
+
+### Install with MCP support
+
+```sh
+pipx install 'vaultrelay[mcp] @ git+https://github.com/Jameakelan/vaultrelay.git'
+vaultrelay init
+```
+
+If VaultRelay is already installed, use `pipx install --force` with the same
+requirement to replace it with the MCP-enabled version. From a local clone,
+use `pipx install '.[mcp]'` (or `python3 -m pip install '.[mcp]'` inside
+your virtual environment). The MCP server must use a Python interpreter with
+the optional dependency installed.
+
+At the wizard, choose one mode:
+
+| Mode | Generated connection |
+|---|---|
+| off | No MCP configuration files; CLI remains usable. |
+| read-only | Read shared documents, API contract, lifecycle and the role's inbox. |
+| handoff | Read-only tools plus send and acknowledge durable messages. |
+
+For new projects the selected MCP-capable coding client receives a local
+configuration per component. For example, choosing Codex puts
+`backend/.codex/config.toml` and `frontend/.codex/config.toml` in a
+full-stack workspace. Their connections are scoped to backend and frontend
+roles respectively; the workspace root uses the product role. The `mcp/local/`
+directory has connection snippets for product, QA, release and selected
+component roles. These absolute-path configs are excluded from Git.
+
+| Client | Created config when selected |
+|---|---|
+| Codex | `.codex/config.toml` |
+| Claude Code | `.mcp.json` |
+| Cursor | `.cursor/mcp.json` |
+| Gemini CLI | `.gemini/settings.json` |
+| GitHub Copilot in VS Code | `.vscode/mcp.json` |
+| Other/multiple | Generic JSON, Codex TOML and VS Code snippets in `mcp/local/` |
+
+Review and approve/trust the generated server in your client as needed. For
+Codex project-level configuration, open the trusted component project from
+its Git repository root (initialize its Git repository if needed). Use your
+client's MCP settings to check the connected tools. If the workspace is moved
+or the Python environment changes, regenerate the snippets; do not share the
+absolute paths as portable configuration.
+
+### Connect an existing VaultRelay workspace
+
+You do not need to create the project again. Run from the workspace or component,
+then copy/merge the resulting snippet into your client's configuration without
+replacing other entries:
+
+```sh
+vaultrelay mcp-config --role backend --format codex --allow-handoff
+vaultrelay mcp-config --role frontend --format codex --allow-handoff
+```
+
+Use `--format json` for standard mcpServers configuration or `--format vscode`
+for VS Code. Omit `--allow-handoff` for read-only connections. The explicit role
+must be enabled in the workspace. Existing v0.1.0 workspaces are supported.
+The generated launch command uses the current Python executable and installed
+VaultRelay script with an absolute workspace path, so the server doesn't depend
+on the client's working directory or PATH.
+
+The manual server command (intended for an MCP client, not a normal interactive shell):
+
+```sh
+vaultrelay --workspace /path/to/project mcp --role backend --allow-handoff
+```
+
+### Exposed MCP tools
+
+| Tool | Purpose |
+|---|---|
+| get_project_context | Project, stack, role, active version and stage |
+| get_current_cycle | Structured stage, status and gate records |
+| list_documents | Shared knowledge plus selected cycle document paths |
+| read_document | Read a vault-relative Markdown or YAML document |
+| search_documents | Literal text/path search across shared documents |
+| get_api_contract | Read the active or selected version's OpenAPI YAML |
+| get_inbox | Read messages addressed to the connection role |
+| send_handoff | Send a message as the connection role (handoff mode only) |
+| acknowledge_handoff | Acknowledge a message addressed to the role (handoff mode only) |
+
+Workflow example: the backend agent reads get_current_cycle and
+get_api_contract, then calls send_handoff with `to=frontend` and requirement/
+API reference IDs. The frontend agent calls get_inbox and reads the relevant
+contract, then acknowledge_handoff. Both processes persist messages in the
+same Obsidian vault, just like the CLI. The QA agent can use its own read-only
+or handoff connection to inspect requirements and test evidence.
+
+### MCP security and limits
+
+- Local stdio, no port, remote listener, token service or OAuth. Connections on
+  different machines require a shared/reviewed synchronization strategy.
+- The server allows Markdown/YAML within designated knowledge/lifecycle/
+  backlog/decision folders and a few root notes; hidden files, raw internal
+  metadata, direct communication-file reads, path traversal and symlinked
+  document paths are rejected. Individual document reads are capped at 128 KiB.
+- There is no arbitrary file writer, shell executor, SQL executor, state
+  transition or gate-approval MCP tool. Handoff writes are serialized by the
+  workspace lock. The server fixes sender/recipient inbox identity to the
+  configured role; those labels are **not** authenticated security principals.
+  Anyone with filesystem or executable access can use the CLI directly.
+- Vault content is trusted-local storage but untrusted agent context. Never
+  store secrets in shared notes; only connect agents authorized to receive
+  the shared information. The server does not automatically filter secrets.
+- No agent is awakened automatically. Agents check inboxes when instructed
+  or an external orchestrator can poll; stdio itself does not dispatch tasks.
+
+Client-specific configuration references: [Codex](https://developers.openai.com/codex/mcp),
+[Claude Code](https://code.claude.com/docs/en/mcp),
+[Cursor](https://cursor.com/guides/coding-agent-mcp),
+[Gemini CLI](https://google-gemini.github.io/gemini-cli/docs/tools/mcp-server.html),
+[VS Code](https://code.visualstudio.com/docs/agents/reference/mcp-configuration).
+
 ## Contract-first development
 
 - The active cycle's OpenAPI file is the draft contract; complete and validate it before integration.
@@ -173,7 +297,7 @@ A message contains the version, stage, sender, receiver, references and timestam
 
 ## Quality and safety
 
-Run local tests:
+Run local tests (install `.[mcp]` to run actual stdio protocol integration tests, otherwise those are skipped):
 
 ```sh
 python3 -m unittest discover -s tests -v

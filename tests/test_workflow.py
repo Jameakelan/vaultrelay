@@ -94,7 +94,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_interactive_setup(self):
         # Project name, mode, backend, special database, agent, test, CI, version, path, confirm.
-        answers = ["Test App", "2", "1", "2", "1", "1", "1", "0.1.0", str(self.root), "1"]
+        answers = ["Test App", "2", "1", "2", "1", "1", "1", "3", "0.1.0", str(self.root), "1"]
         with patch("builtins.input", side_effect=answers):
             self.call("init")
         cfg = vr.config_for(self.root)
@@ -103,7 +103,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(cfg["agent"], "Codex")
 
     def test_interactive_cancel(self):
-        answers = ["Test App", "3", "1", "1", "1", "1", "0.1.0", str(self.root), "2"]
+        answers = ["Test App", "3", "1", "1", "1", "1", "3", "0.1.0", str(self.root), "2"]
         with patch("builtins.input", side_effect=answers):
             self.call("init")
         self.assertFalse(self.root.exists())
