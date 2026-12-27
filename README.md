@@ -118,6 +118,40 @@ The positional URL is assigned to exactly one component. Use repeatable
 twice. Existing HTTPS/SSH/local Git validation and baseline review still apply.
 Unspecified sources in non-interactive mode default to new scaffolds.
 
+## Import directly from a local project path (v0.4.3)
+
+```sh
+vaultrelay import /Users/me/projects/glubz-app
+vaultrelay import "/Users/me/projects/My Flutter App"
+```
+
+An existing local directory is linked in place, regardless of whether it is a
+Git checkout. It is **not cloned, copied, moved or modified** during import.
+The wizard suggests the directory name as the project name, asks for the
+component type and stack, and defaults the new knowledge workspace to a sibling
+directory named `<project>-knowledge`. A custom destination must not overlap
+the source project. Paths containing spaces should be quoted.
+
+Non-interactive example:
+
+```sh
+vaultrelay import /Users/me/projects/glubz-app --non-interactive \
+  --mode frontend --frontend Flutter
+```
+
+The imported baseline includes available project metadata and Git status, not
+a verified release. Existing local edits and untracked files stay in the source
+project. The knowledge workspace stores its resolved local path. From the source
+project, use `vaultrelay --workspace /Users/me/projects/glubz-app-knowledge obs`
+or other workspace commands; detached source paths cannot discover the vault by
+walking their parent directories.
+
+**Migration from v0.4.2:** a bare local Git directory now links instead of cloning.
+To explicitly clone a local Git repository, use `vaultrelay import git:/path/to/repo`
+or the existing `--source frontend=git:/path/to/repo` option. Remote HTTPS/SSH URLs
+continue to clone after confirmation. `local:/path/to/project` also explicitly
+selects linking.
+
 ## Interactive setup
 
 The wizard asks:

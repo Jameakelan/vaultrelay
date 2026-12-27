@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -48,7 +49,7 @@ class ShortcutTests(unittest.TestCase):
 
     def test_positional_actual_clone_single_component(self):
         self.git_fixture()
-        self.call("import", str(self.repo), "--non-interactive", "--mode", "frontend", "--path", str(self.root))
+        self.call("import", "git:" + str(self.repo), "--non-interactive", "--mode", "frontend", "--path", str(self.root))
         cfg = vr.config_for(self.root)
         self.assertEqual(cfg["name"], "demo-app")
         self.assertEqual(cfg["project_origin"], "brownfield")
@@ -57,7 +58,7 @@ class ShortcutTests(unittest.TestCase):
 
     def test_positional_hybrid_and_explicit_sources(self):
         self.git_fixture()
-        self.call("import", str(self.repo), "--non-interactive", "--mode", "all", "--repo-role", "frontend", "--source", "mcp=new", "--path", str(self.root))
+        self.call("import", "git:" + str(self.repo), "--non-interactive", "--mode", "all", "--repo-role", "frontend", "--source", "mcp=new", "--path", str(self.root))
         cfg = vr.config_for(self.root)
         self.assertEqual(cfg["project_origin"], "hybrid")
         self.assertEqual(cfg["component_sources"]["frontend"]["kind"], "git")
@@ -70,7 +71,55 @@ class ShortcutTests(unittest.TestCase):
         with patch("builtins.input", side_effect=answers):
             # All ordinary wizard settings prefilled; only role/source/confirmation are prompted.
             self.call("import", str(self.repo), "--name", "Demo", "--mode", "both", "--backend", "FastAPI", "--frontend", "React", "--database", "None", "--agent", "Codex", "--test", "Manual", "--ci", "None", "--workspace-mcp", "off", "--version", "0.1.0", "--path", str(self.root))
-        self.assertEqual(vr.config_for(self.root)["component_sources"]["frontend"]["kind"], "git")
+        self.assertEqual(vr.config_for(self.root)["component_sources"]["frontend"]["kind"], "local")
+
+    def test_local_path_with_spaces_and_no_git(self):
+        source = self.base / "My Flutter โปรเจกต์"
+        source.mkdir()
+        (source / "pubspec.yaml").write_text("dependencies:\n  flutter:\n    sdk: flutter\n")
+        (source / "main.dart").write_text("existing content")
+        before = {p.name: p.read_bytes() for p in source.iterdir()}
+        with patch("vaultrelay_integrations.clone") as clone:
+            self.call("import", str(source), "--non-interactive", "--mode", "frontend")
+            clone.assert_not_called()
+        workspace = source.with_name(source.name + "-knowledge")
+        cfg = vr.config_for(workspace)
+        self.assertEqual(cfg["name"], source.name)
+        self.assertEqual(cfg["component_sources"]["frontend"], {"kind": "local", "path": str(source.resolve())})
+        self.assertEqual(cfg["project_origin"], "brownfield")
+        self.assertFalse((workspace / "frontend").exists())
+        self.assertEqual(before, {p.name: p.read_bytes() for p in source.iterdir()})
+        self.assertIn("imported-baseline-reviewed", vr.state(workspace)["gates"]["mvp"])
+
+    def test_bare_git_checkout_links_dirty_files_without_changes(self):
+        self.git_fixture()
+        (self.repo / "package.json").write_text('{"dependencies":{"react":"*"},"dirty":true}')
+        (self.repo / "untracked.txt").write_text("untracked")
+        before = {p.relative_to(self.repo): p.read_bytes() for p in self.repo.rglob("*") if p.is_file()}
+        with patch("vaultrelay_integrations.clone") as clone:
+            self.call("import", str(self.repo), "--non-interactive", "--mode", "frontend", "--path", str(self.root))
+            clone.assert_not_called()
+        self.assertEqual(before, {p.relative_to(self.repo): p.read_bytes() for p in self.repo.rglob("*") if p.is_file()})
+        cfg = vr.config_for(self.root)
+        self.assertEqual(cfg["component_sources"]["frontend"]["kind"], "local")
+        self.assertTrue(json.loads(self.call("--workspace", str(self.root), "scan"))["frontend"]["git_dirty"])
+
+    def test_local_overlap_and_missing_directory(self):
+        common = ["--non-interactive", "--mode", "frontend"]
+        self.assertIn("must not overlap", self.call("import", str(self.repo), *common, "--path", str(self.repo / "knowledge"), expect=1))
+        self.assertIn("must not overlap", self.call("import", str(self.repo), *common, "--path", str(self.base), expect=1))
+        self.assertIn("does not exist", self.call("import", str(self.base / "missing"), *common, expect=1))
+        self.assertFalse((self.repo / "knowledge").exists())
+
+    def test_remote_urls_remain_git_sources(self):
+        import vaultrelay_integrations as vi
+        for url in ("https://github.com/OWNER/REPO.git", "git@github.com:OWNER/REPO.git", "ssh://git@github.com/OWNER/REPO.git"):
+            with self.subTest(url=url):
+                args = vr.parser().parse_args(["import", url, "--non-interactive", "--mode", "frontend", "--path", str(self.root)])
+                vi.prepare_repository_argument(args)
+                cfg, _, dest = vr.collect(args)
+                vi.configure_sources(args, cfg, dest)
+                self.assertEqual(cfg["component_sources"]["frontend"], {"kind": "git", "path": "frontend", "url": url})
 
     def test_validation_no_clone(self):
         url = "https://github.com/OWNER/REPO.git"

@@ -20,7 +20,7 @@ from urllib.parse import quote
 if __name__ == "__main__":
     sys.modules.setdefault("vaultrelay", sys.modules[__name__])
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 STAGES = ("mvp", "dev", "test", "release")
 STAGE_DIR = {s: f"0{i + 1}-{s.upper()}" for i, s in enumerate(STAGES)}
 MODES = {
@@ -171,7 +171,8 @@ def collect(args):
     )
     v = validate_version(args.version or ("0.1.0" if supplied else ask("Initial version", "0.1.0")))
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name).strip("-").lower() or "project"
-    dest = Path(args.path or (slug if supplied else ask("Workspace directory", slug))).expanduser().resolve()
+    default_dest = getattr(args, "repository_workspace", slug)
+    dest = Path(args.path or (default_dest if supplied else ask("Workspace directory", default_dest))).expanduser().resolve()
     return config, v, dest
 
 
@@ -855,8 +856,8 @@ def parser():
     p.add_argument("--workspace", default=".", help="Workspace path (default: locate from current directory)")
     sub = p.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", aliases=["import"], help="Create a workspace; import supports existing components")
-    init.add_argument("repository", nargs="?", help="Git repository URL or local Git directory (import only)")
-    init.add_argument("--repo-role", "--role", choices=["backend", "frontend", "mcp"], help="Component role for the positional repository URL")
+    init.add_argument("repository", nargs="?", help="Local project directory or Git repository URL (import only); git:PATH explicitly clones a local Git repository")
+    init.add_argument("--repo-role", "--role", choices=["backend", "frontend", "mcp"], help="Component role for the positional project source")
     init.add_argument("--non-interactive", action="store_true")
     init.add_argument("--name")
     init.add_argument("--mode", choices=MODES)

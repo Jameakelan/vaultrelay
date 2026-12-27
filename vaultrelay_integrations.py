@@ -57,17 +57,32 @@ def parse_source(role, raw, destination):
 def prepare_repository_argument(args):
     repository = args.repository
     if (repository is not None or args.repo_role is not None) and args.command != "import":
-        raise vr.WorkflowError("A positional repository URL and --repo-role are supported by vaultrelay import only.")
+        raise vr.WorkflowError("A positional project source and --repo-role are supported by vaultrelay import only.")
     if repository is None:
         if args.repo_role is not None:
-            raise vr.WorkflowError("--repo-role requires a positional repository URL.")
+            raise vr.WorkflowError("--repo-role requires a positional project source.")
         return
-    # Validate before prompting or printing any repository-derived data.
-    args.repository = parse_source("backend", "git:" + repository, Path.cwd())["url"]
-    name = args.repository.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
-    if args.repository.startswith("git@") and ":" in name:
-        name = name.rsplit(":", 1)[-1]
-    args.repository_name = name.removesuffix(".git") or "Imported project"
+    # A bare directory is linked in place, even when it contains a Git checkout.
+    # Explicit git:PATH preserves the previous local-clone behavior.
+    if repository.startswith("git:") or repository.startswith(("https://", "ssh://", "git@")):
+        value = repository[4:] if repository.startswith("git:") else repository
+        args.repository = parse_source("backend", "git:" + value, Path.cwd())["url"]
+        args.repository_kind = "git"
+        name = args.repository.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+        if args.repository.startswith("git@") and ":" in name:
+            name = name.rsplit(":", 1)[-1]
+        args.repository_name = name.removesuffix(".git") or "Imported project"
+    else:
+        value = repository[6:] if repository.startswith("local:") else repository
+        if not value:
+            raise vr.WorkflowError("Supply a local project directory.")
+        path = Path(value).expanduser().resolve()
+        if not path.is_dir():
+            raise vr.WorkflowError(f"Local project directory does not exist: {path}")
+        args.repository = str(path)
+        args.repository_kind = "local"
+        args.repository_name = path.name or "Imported project"
+        args.repository_workspace = str(path.parent / (args.repository_name + "-knowledge"))
     if args.non_interactive and args.mode is None:
         raise vr.WorkflowError("A positional repository requires --mode in non-interactive mode.")
 
@@ -84,16 +99,17 @@ def configure_sources(args, cfg, dest):
         role = args.repo_role
         if role is None:
             if not available:
-                raise vr.WorkflowError("No unassigned component for the positional repository URL.")
+                raise vr.WorkflowError("No unassigned component for the positional project source.")
             if len(available) == 1:
                 role = available[0]
             elif args.non_interactive:
                 raise vr.WorkflowError("Select --repo-role when multiple components can receive the repository.")
             else:
-                role = vr.select("Which component should use the supplied Git repository?", available)
+                label = "local project" if args.repository_kind == "local" else "Git repository"
+                role = vr.select(f"Which component should use the supplied {label}?", available)
         if role not in available:
             raise vr.WorkflowError("The repository role must be selected and must not already have --source.")
-        raw[role] = "git:" + args.repository
+        raw[role] = args.repository_kind + ":" + args.repository
     sources = {}
     for role in cfg["components"]:
         value = raw.get(role)
