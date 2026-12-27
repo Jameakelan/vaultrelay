@@ -54,6 +54,24 @@ def parse_source(role, raw, destination):
     return {"kind": kind, "path": role, "url": value}
 
 
+def prepare_repository_argument(args):
+    repository = args.repository
+    if (repository is not None or args.repo_role is not None) and args.command != "import":
+        raise vr.WorkflowError("A positional repository URL and --repo-role are supported by vaultrelay import only.")
+    if repository is None:
+        if args.repo_role is not None:
+            raise vr.WorkflowError("--repo-role requires a positional repository URL.")
+        return
+    # Validate before prompting or printing any repository-derived data.
+    args.repository = parse_source("backend", "git:" + repository, Path.cwd())["url"]
+    name = args.repository.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    if args.repository.startswith("git@") and ":" in name:
+        name = name.rsplit(":", 1)[-1]
+    args.repository_name = name.removesuffix(".git") or "Imported project"
+    if args.non_interactive and args.mode is None:
+        raise vr.WorkflowError("A positional repository requires --mode in non-interactive mode.")
+
+
 def configure_sources(args, cfg, dest):
     raw = {}
     for item in args.source:
@@ -61,6 +79,21 @@ def configure_sources(args, cfg, dest):
         if not sep or role not in cfg["components"] or role in raw:
             raise vr.WorkflowError("Use one --source ROLE=SOURCE for each selected role.")
         raw[role] = value
+    if args.repository is not None:
+        available = [r for r in cfg["components"] if r not in raw]
+        role = args.repo_role
+        if role is None:
+            if not available:
+                raise vr.WorkflowError("No unassigned component for the positional repository URL.")
+            if len(available) == 1:
+                role = available[0]
+            elif args.non_interactive:
+                raise vr.WorkflowError("Select --repo-role when multiple components can receive the repository.")
+            else:
+                role = vr.select("Which component should use the supplied Git repository?", available)
+        if role not in available:
+            raise vr.WorkflowError("The repository role must be selected and must not already have --source.")
+        raw[role] = "git:" + args.repository
     sources = {}
     for role in cfg["components"]:
         value = raw.get(role)

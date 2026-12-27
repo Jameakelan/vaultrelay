@@ -72,6 +72,52 @@ launching anything. Launching uses macOS `open`, Windows `os.startfile`, or Linu
 request does not confirm that Obsidian has displayed the note. No Obsidian
 settings, source files or workflow state are modified by this command.
 
+## Open VS Code (v0.4.2)
+
+```sh
+vaultrelay code
+```
+
+Equivalent to `code .`: opens the current directory, whether inside or outside
+a VaultRelay workspace. Run from the workspace root to open the entire workspace,
+or from a component directory to open that component. To open a different folder:
+
+```sh
+vaultrelay --workspace /path/to/workspace code
+```
+
+Requires VS Code and its `code` command on PATH. On macOS, use the VS Code
+Command Palette's **Shell Command: Install 'code' command in PATH** first.
+VaultRelay does not install the editor or bypass VS Code Workspace Trust.
+
+## Import directly from a Git repository (v0.4.2)
+
+```sh
+vaultrelay import https://github.com/OWNER/REPO.git
+```
+
+The existing wizard suggests the repository name as the project name and asks
+which components and stack to use. For multiple components, select which role
+receives the supplied repository; the remaining components use their usual
+source prompts. Each repository is cloned only after confirmation. The original
+repository is not modified or pushed to.
+
+For unattended use, specify the mode (and the repository role if multiple roles
+are still unassigned):
+
+```sh
+vaultrelay import https://github.com/OWNER/REPO.git --non-interactive \
+  --mode frontend --frontend Flutter --path my-workspace
+
+vaultrelay import https://github.com/OWNER/REPO.git --non-interactive \
+  --mode all --repo-role frontend --frontend Flutter --path my-full-workspace
+```
+
+The positional URL is assigned to exactly one component. Use repeatable
+`--source ROLE=SOURCE` for additional components; do not assign the same role
+twice. Existing HTTPS/SSH/local Git validation and baseline review still apply.
+Unspecified sources in non-interactive mode default to new scaffolds.
+
 ## Interactive setup
 
 The wizard asks:

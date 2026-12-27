@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ from urllib.parse import quote
 if __name__ == "__main__":
     sys.modules.setdefault("vaultrelay", sys.modules[__name__])
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 STAGES = ("mvp", "dev", "test", "release")
 STAGE_DIR = {s: f"0{i + 1}-{s.upper()}" for i, s in enumerate(STAGES)}
 MODES = {
@@ -128,7 +129,7 @@ def collect(args):
     def option(key, label, default=None):
         val = getattr(args, key)
         return clean(val) if val is not None else (default if supplied else ask(label, default))
-    name = option("name", "Project name")
+    name = option("name", "Project name", getattr(args, "repository_name", None))
     if not name:
         raise WorkflowError("--name is required in non-interactive mode")
     mode = args.mode
@@ -222,6 +223,22 @@ def cmd_obsidian(root, args):
         print("Then run vaultrelay obs again.")
     else:
         print("If the vault is not registered yet, run vaultrelay obs --setup first.")
+
+
+def cmd_code(path):
+    """Equivalent to running code . in the requested directory."""
+    directory = Path(path).expanduser().resolve()
+    if not directory.is_dir():
+        raise WorkflowError(f"Directory does not exist: {directory}")
+    executable = shutil.which("code")
+    if not executable:
+        raise WorkflowError("VS Code's 'code' command was not found on PATH. Install VS Code and enable its command-line launcher (on macOS: Shell Command: Install 'code' command in PATH).")
+    try:
+        subprocess.run([executable, "."], cwd=directory, check=True, timeout=30,
+                       capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise WorkflowError(f"Could not launch VS Code ({exc}).") from exc
+    print(f"VS Code launch requested for {directory}")
 
 
 def meta(root):
@@ -838,6 +855,8 @@ def parser():
     p.add_argument("--workspace", default=".", help="Workspace path (default: locate from current directory)")
     sub = p.add_subparsers(dest="command", required=True)
     init = sub.add_parser("init", aliases=["import"], help="Create a workspace; import supports existing components")
+    init.add_argument("repository", nargs="?", help="Git repository URL or local Git directory (import only)")
+    init.add_argument("--repo-role", "--role", choices=["backend", "frontend", "mcp"], help="Component role for the positional repository URL")
     init.add_argument("--non-interactive", action="store_true")
     init.add_argument("--name")
     init.add_argument("--mode", choices=MODES)
@@ -858,6 +877,7 @@ def parser():
     mc.add_argument("--allow-handoff", action="store_true")
 
     sub.add_parser("status")
+    sub.add_parser("code", help="Open the current directory in VS Code (like code .)")
     obs = sub.add_parser("obsidian", aliases=["obs"], help="Open the workspace dashboard in Obsidian")
     obs.add_argument("--setup", action="store_true", help="Open the vault manager for first-time registration")
     obs.add_argument("--uri", action="store_true", help="Print the Obsidian URI without launching the app")
@@ -903,8 +923,12 @@ def parser():
 def main(argv=None):
     try:
         args = parser().parse_args(argv)
+        if args.command == "code":
+            cmd_code(args.workspace)
+            return 0
         if args.command in ("init", "import"):
-            from vaultrelay_integrations import configure_sources
+            from vaultrelay_integrations import configure_sources, prepare_repository_argument
+            prepare_repository_argument(args)
             cfg, v, dest = collect(args)
             configure_sources(args, cfg, dest)
             print("\n" + json.dumps(cfg, indent=2, ensure_ascii=False))
